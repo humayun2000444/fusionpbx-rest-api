@@ -1,4 +1,6 @@
 <?php
+require_once __DIR__ . '/destination-helper.php';
+
 $required_params = array("destination_number", "destination_app");
 
 function do_action($body) {
@@ -16,6 +18,14 @@ function do_action($body) {
     $database = new database;
     $domain = $database->select($sql, $parameters, "row");
     $domain_name = $domain ? $domain["domain_name"] : "public";
+
+    // Ringback: checked before anything is written, so a bad value leaves no
+    // half-made route behind. See destination-helper.php.
+    list($destination_ringback, $ringback_error) = destination_ringback_resolve(
+        isset($body->destination_ringback) ? $body->destination_ringback : '', $dest_domain_uuid);
+    if ($ringback_error) {
+        return array("error" => $ringback_error, "code" => 400);
+    }
 
     // Get context - default to "public" for inbound
     $context = isset($body->destination_context) ? $body->destination_context : "public";
@@ -105,7 +115,7 @@ function do_action($body) {
     $parameters["destination_order"] = isset($body->destination_order) ? $body->destination_order : 100;
     $parameters["destination_hold_music"] = isset($body->destination_hold_music) ? $body->destination_hold_music : null;
     $parameters["destination_distinctive_ring"] = isset($body->destination_distinctive_ring) ? $body->destination_distinctive_ring : null;
-    $parameters["destination_ringback"] = isset($body->destination_ringback) ? $body->destination_ringback : null;
+    $parameters["destination_ringback"] = $destination_ringback !== '' ? $destination_ringback : null;
     $parameters["destination_type_voice"] = isset($body->destination_type_voice) ? $body->destination_type_voice : 1;
     $parameters["destination_type_fax"] = isset($body->destination_type_fax) ? $body->destination_type_fax : 0;
     $parameters["destination_type_text"] = isset($body->destination_type_text) ? $body->destination_type_text : 0;
@@ -165,11 +175,16 @@ function do_action($body) {
         insert_detail($dialplan_uuid, $dest_domain_uuid, 'action', 'record_session', '${record_path}/${record_name}', 0, $detail_order += 10);
     }
 
+    // Action: ringback + transfer_ringback, inline, as the GUI writes them
+    foreach (destination_ringback_variables($destination_ringback) as $ringback_var) {
+        insert_detail_inline($dialplan_uuid, $dest_domain_uuid, 'action', 'set', $ringback_var, 0, $detail_order += 10, 'true');
+    }
+
     // Action: main destination action (transfer, bridge, etc.)
     insert_detail($dialplan_uuid, $dest_domain_uuid, 'action', $dest_app, $destination_data, 0, $detail_order += 10);
 
     // Generate and save dialplan XML
-    $xml = generate_destination_xml($dialplan_uuid, $body->destination_number, $dest_domain_uuid, $domain_name, $destination_number_regex, $dest_app, $destination_data);
+    $xml = generate_destination_xml($dialplan_uuid, $body->destination_number, $dest_domain_uuid, $domain_name, $destination_number_regex, $dest_app, $destination_data, $destination_ringback);
     update_dialplan_xml($dialplan_uuid, $xml);
 
     // Get dialplan_mode setting
@@ -291,12 +306,16 @@ function insert_detail_inline($dialplan_uuid, $domain_uuid, $tag, $type, $data, 
     $database->execute($sql, $parameters);
 }
 
-function generate_destination_xml($dialplan_uuid, $destination_number, $domain_uuid, $domain_name, $regex, $app, $data) {
+function generate_destination_xml($dialplan_uuid, $destination_number, $domain_uuid, $domain_name, $regex, $app, $data, $ringback = '') {
     $xml = '<extension name="' . htmlspecialchars($destination_number) . '" continue="false" uuid="' . $dialplan_uuid . '">' . "\n";
     $xml .= "\t" . '<condition field="destination_number" expression="' . htmlspecialchars($regex) . '">' . "\n";
     $xml .= "\t\t" . '<action application="export" data="call_direction=inbound" inline="true"/>' . "\n";
     $xml .= "\t\t" . '<action application="set" data="domain_uuid=' . $domain_uuid . '" inline="true"/>' . "\n";
     $xml .= "\t\t" . '<action application="set" data="domain_name=' . htmlspecialchars($domain_name) . '" inline="true"/>' . "\n";
+    // The GUI exports these in the XML (and "set"s them in the detail rows).
+    foreach (destination_ringback_variables($ringback) as $ringback_var) {
+        $xml .= "\t\t" . '<action application="export" data="' . htmlspecialchars($ringback_var) . '" inline="true"/>' . "\n";
+    }
     $xml .= "\t\t" . '<action application="' . htmlspecialchars($app) . '" data="' . htmlspecialchars($data) . '"/>' . "\n";
     $xml .= "\t" . '</condition>' . "\n";
     $xml .= '</extension>';
