@@ -146,3 +146,82 @@ if (!function_exists('destination_ringback_variables')) {
 		return array('ringback='.$ringback, 'transfer_ringback='.$ringback);
 	}
 }
+
+/*
+ * "Record Calls" on an inbound route.
+ *
+ * The GUI (destination_edit.php) writes seven rows when destination_record is
+ * true. The XML and the detail rows carry the same rows in a slightly
+ * different order, and both are mirrored here exactly:
+ *
+ *   XML:     record_path, record_name, record_append, record_in_progress,
+ *            recording_follow_transfer, record_stereo_swap, record_session
+ *            - right after domain_name (and the caller id name prefix),
+ *              before hold music / ringback / the routing action;
+ *   details: the same, with record_stereo_swap before
+ *            recording_follow_transfer - after ringback/accountcode/hold
+ *            music, before the routing action.
+ *
+ * The REST actions used to write the record rows into the details only, never
+ * into dialplan_xml, which is what FreeSWITCH runs - so "Record Calls" on a
+ * route saved through the API recorded nothing.
+ *
+ * Setting record_path here also stops the global user_record dialplan from
+ * starting a second recording when the answering extension records too (its
+ * last block requires an empty ${record_path}).
+ */
+
+if (!function_exists('destination_is_true')) {
+	/** "true"/true/1 from any client; the column itself holds "true"/"false". */
+	function destination_is_true($v) {
+		if ($v === true || $v === 1) { return true; }
+		return is_string($v) && in_array(strtolower(trim($v)), array('true', '1', 't', 'yes', 'on'), true);
+	}
+}
+
+if (!function_exists('destination_record_extension')) {
+	/** The GUI's $record_extension: call_recordings / record_extension, default mp3. */
+	function destination_record_extension() {
+		$database = new database;
+		$row = $database->select(
+			"SELECT default_setting_value FROM v_default_settings "
+			."WHERE default_setting_category = 'call_recordings' "
+			."AND default_setting_subcategory = 'record_extension' "
+			."AND default_setting_enabled = 'true' LIMIT 1",
+			null, "row"
+		);
+		$ext = !empty($row['default_setting_value']) ? trim($row['default_setting_value']) : 'mp3';
+		return preg_match('/^[A-Za-z0-9]+$/', $ext) ? $ext : 'mp3';
+	}
+}
+
+if (!function_exists('destination_record_rows')) {
+	/**
+	 * The GUI's record rows as array(application, data, inline), in the order of
+	 * $for = 'xml' or 'details'. Empty when $record is off.
+	 */
+	function destination_record_rows($record, $record_extension, $for) {
+		if (!$record) { return array(); }
+		$path   = array('set', 'record_path=${recordings_dir}/${domain_name}/archive/${strftime(%Y)}/${strftime(%b)}/${strftime(%d)}', 'true');
+		$name   = array('set', 'record_name=${uuid}.' . $record_extension, 'true');
+		$append = array('set', 'record_append=true', 'true');
+		$inprog = array('set', 'record_in_progress=true', 'true');
+		$follow = array('set', 'recording_follow_transfer=true', 'true');
+		$swap   = array('set', 'record_stereo_swap=true', 'true');
+		$start  = array('record_session', '${record_path}/${record_name}', 'false');
+		return $for === 'xml'
+			? array($path, $name, $append, $inprog, $follow, $swap, $start)
+			: array($path, $name, $append, $inprog, $swap, $follow, $start);
+	}
+}
+
+if (!function_exists('destination_record_xml')) {
+	/** The record rows as the GUI's XML lines (tab-indented like the REST XML). */
+	function destination_record_xml($record, $record_extension) {
+		$xml = '';
+		foreach (destination_record_rows($record, $record_extension, 'xml') as $r) {
+			$xml .= "\t\t" . '<action application="' . $r[0] . '" data="' . htmlspecialchars($r[1]) . '" inline="' . $r[2] . '"/>' . "\n";
+		}
+		return $xml;
+	}
+}

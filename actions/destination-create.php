@@ -21,6 +21,10 @@ function do_action($body) {
 
     // Ringback: checked before anything is written, so a bad value leaves no
     // half-made route behind. See destination-helper.php.
+    // Record Calls: "true"/true from any client, stored as the GUI stores it.
+    $destination_record = (isset($body->destination_record) && destination_is_true($body->destination_record)) ? "true" : "false";
+    $record_extension = destination_record_extension();
+
     list($destination_ringback, $ringback_error) = destination_ringback_resolve(
         isset($body->destination_ringback) ? $body->destination_ringback : '', $dest_domain_uuid);
     if ($ringback_error) {
@@ -110,7 +114,7 @@ function do_action($body) {
     $parameters["destination_actions"] = json_encode($destination_actions);
     $parameters["destination_enabled"] = $destination_enabled;
     $parameters["destination_description"] = isset($body->destination_description) ? $body->destination_description : null;
-    $parameters["destination_record"] = isset($body->destination_record) ? $body->destination_record : "false";
+    $parameters["destination_record"] = $destination_record;
     $parameters["destination_accountcode"] = isset($body->destination_accountcode) ? $body->destination_accountcode : null;
     $parameters["destination_order"] = isset($body->destination_order) ? $body->destination_order : 100;
     $parameters["destination_hold_music"] = isset($body->destination_hold_music) ? $body->destination_hold_music : null;
@@ -166,25 +170,21 @@ function do_action($body) {
     // Action: set domain_name (inline)
     insert_detail_inline($dialplan_uuid, $dest_domain_uuid, 'action', 'set', 'domain_name=' . $domain_name, 0, $detail_order += 10, 'true');
 
-    // Action: record if enabled
-    if (isset($body->destination_record) && $body->destination_record === "true") {
-        insert_detail($dialplan_uuid, $dest_domain_uuid, 'action', 'set', 'record_path=${recordings_dir}/${domain_name}/archive/${strftime(%Y)}/${strftime(%b)}/${strftime(%d)}', 0, $detail_order += 10);
-        insert_detail($dialplan_uuid, $dest_domain_uuid, 'action', 'set', 'record_name=${uuid}.${record_ext}', 0, $detail_order += 10);
-        insert_detail($dialplan_uuid, $dest_domain_uuid, 'action', 'set', 'record_append=true', 0, $detail_order += 10);
-        insert_detail($dialplan_uuid, $dest_domain_uuid, 'action', 'set', 'record_in_progress=true', 0, $detail_order += 10);
-        insert_detail($dialplan_uuid, $dest_domain_uuid, 'action', 'record_session', '${record_path}/${record_name}', 0, $detail_order += 10);
-    }
-
     // Action: ringback + transfer_ringback, inline, as the GUI writes them
     foreach (destination_ringback_variables($destination_ringback) as $ringback_var) {
         insert_detail_inline($dialplan_uuid, $dest_domain_uuid, 'action', 'set', $ringback_var, 0, $detail_order += 10, 'true');
+    }
+
+    // Action: Record Calls - the GUI's seven rows, in its detail order
+    foreach (destination_record_rows($destination_record === "true", $record_extension, 'details') as $r) {
+        insert_detail_inline($dialplan_uuid, $dest_domain_uuid, 'action', $r[0], $r[1], 0, $detail_order += 10, $r[2]);
     }
 
     // Action: main destination action (transfer, bridge, etc.)
     insert_detail($dialplan_uuid, $dest_domain_uuid, 'action', $dest_app, $destination_data, 0, $detail_order += 10);
 
     // Generate and save dialplan XML
-    $xml = generate_destination_xml($dialplan_uuid, $body->destination_number, $dest_domain_uuid, $domain_name, $destination_number_regex, $dest_app, $destination_data, $destination_ringback);
+    $xml = generate_destination_xml($dialplan_uuid, $body->destination_number, $dest_domain_uuid, $domain_name, $destination_number_regex, $dest_app, $destination_data, $destination_ringback, $destination_record === "true", $record_extension);
     update_dialplan_xml($dialplan_uuid, $xml);
 
     // Get dialplan_mode setting
@@ -306,12 +306,14 @@ function insert_detail_inline($dialplan_uuid, $domain_uuid, $tag, $type, $data, 
     $database->execute($sql, $parameters);
 }
 
-function generate_destination_xml($dialplan_uuid, $destination_number, $domain_uuid, $domain_name, $regex, $app, $data, $ringback = '') {
+function generate_destination_xml($dialplan_uuid, $destination_number, $domain_uuid, $domain_name, $regex, $app, $data, $ringback = '', $record = false, $record_extension = 'mp3') {
     $xml = '<extension name="' . htmlspecialchars($destination_number) . '" continue="false" uuid="' . $dialplan_uuid . '">' . "\n";
     $xml .= "\t" . '<condition field="destination_number" expression="' . htmlspecialchars($regex) . '">' . "\n";
     $xml .= "\t\t" . '<action application="export" data="call_direction=inbound" inline="true"/>' . "\n";
     $xml .= "\t\t" . '<action application="set" data="domain_uuid=' . $domain_uuid . '" inline="true"/>' . "\n";
     $xml .= "\t\t" . '<action application="set" data="domain_name=' . htmlspecialchars($domain_name) . '" inline="true"/>' . "\n";
+    // Record Calls, then ringback: the GUI's XML order (see destination-helper.php).
+    $xml .= destination_record_xml($record, $record_extension);
     // The GUI exports these in the XML (and "set"s them in the detail rows).
     foreach (destination_ringback_variables($ringback) as $ringback_var) {
         $xml .= "\t\t" . '<action application="export" data="' . htmlspecialchars($ringback_var) . '" inline="true"/>' . "\n";
