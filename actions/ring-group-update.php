@@ -156,6 +156,88 @@ function do_action($body) {
     $dialplan_xml .= "\t</condition>\n";
     $dialplan_xml .= "</extension>\n";
 
+    // Replace the destination list when the client sends one. The GUI edits
+    // destinations inline, so the REST update has to as well - without this the
+    // portal could only offer "delete the ring group and create a new one".
+    // Omitting "destinations" entirely leaves the existing rows untouched, so
+    // callers that only change a name or timeout are unaffected.
+    //
+    // Parsed and checked here, before anything is written, so a rejected list
+    // leaves the ring group exactly as it was; written further down.
+    $rg_dests = null;
+    if (isset($body->destinations) && is_array($body->destinations)) {
+        $rg_dests = array();
+        foreach ($body->destinations as $dest) {
+            if (is_object($dest)) { $dest = (array) $dest; }
+
+            $dest_number = null;
+            if (isset($dest['destination_number'])) {
+                $dest_number = $dest['destination_number'];
+            } elseif (isset($dest['destinationNumber'])) {
+                $dest_number = $dest['destinationNumber'];
+            }
+            if (empty($dest_number)) { continue; }
+
+            $dest_delay = 0;
+            if (isset($dest['destination_delay'])) {
+                $dest_delay = (int)$dest['destination_delay'];
+            } elseif (isset($dest['destinationDelay'])) {
+                $dest_delay = (int)$dest['destinationDelay'];
+            }
+
+            $dest_timeout = 30;
+            if (isset($dest['destination_timeout'])) {
+                $dest_timeout = (int)$dest['destination_timeout'];
+            } elseif (isset($dest['destinationTimeout'])) {
+                $dest_timeout = (int)$dest['destinationTimeout'];
+            }
+
+            // The list endpoint hands members back with destination_enabled as
+            // the stored text "true"/"false", and the portal sends them back
+            // unchanged. A PHP truthiness test reads "false" as true, so a
+            // disabled member came back enabled on every save.
+            $dest_enabled = "true";
+            $dest_enabled_raw = null;
+            if (isset($dest['destination_enabled'])) {
+                $dest_enabled_raw = $dest['destination_enabled'];
+            } elseif (isset($dest['destinationEnabled'])) {
+                $dest_enabled_raw = $dest['destinationEnabled'];
+            }
+            if ($dest_enabled_raw !== null) {
+                $dest_enabled = ($dest_enabled_raw === true || $dest_enabled_raw === 1
+                    || (is_string($dest_enabled_raw) && in_array(strtolower(trim($dest_enabled_raw)), array('true', '1', 't', 'yes', 'on'), true)))
+                    ? "true" : "false";
+            }
+
+            // destination_prompt is numeric: null or a number, never an empty string
+            $dest_prompt = null;
+            if (isset($dest['destination_prompt']) && $dest['destination_prompt'] !== '' && $dest['destination_prompt'] !== null) {
+                $dest_prompt = (int)$dest['destination_prompt'];
+            } elseif (isset($dest['destinationPrompt']) && $dest['destinationPrompt'] !== '' && $dest['destinationPrompt'] !== null) {
+                $dest_prompt = (int)$dest['destinationPrompt'];
+            }
+
+            $dest_description = null;
+            if (isset($dest['destination_description']) && $dest['destination_description'] !== '') {
+                $dest_description = $dest['destination_description'];
+            } elseif (isset($dest['destinationDescription']) && $dest['destinationDescription'] !== '') {
+                $dest_description = $dest['destinationDescription'];
+            }
+
+            $rg_dests[] = array(
+                "number" => $dest_number, "delay" => $dest_delay,
+                "timeout" => $dest_timeout, "enabled" => $dest_enabled,
+                "prompt" => $dest_prompt, "description" => $dest_description,
+            );
+        }
+
+        // A ring group with no destinations answers and then drops the caller,
+        // so refuse an empty list rather than writing one.
+        if (count($rg_dests) === 0) {
+            return array("success" => false, "error" => "At least one destination is required");
+        }
+    }
+
     // Update ring group record using direct SQL
     $sql = "UPDATE v_ring_groups SET
             ring_group_name = :ring_group_name,
@@ -217,73 +299,8 @@ function do_action($body) {
     unset($parameters);
 
 
-    // Replace the destination list when the client sends one. The GUI edits
-    // destinations inline, so the REST update has to as well - without this the
-    // portal could only offer "delete the ring group and create a new one".
-    // Omitting "destinations" entirely leaves the existing rows untouched, so
-    // callers that only change a name or timeout are unaffected.
-    if (isset($body->destinations) && is_array($body->destinations)) {
-        $rg_dests = array();
-        foreach ($body->destinations as $dest) {
-            if (is_object($dest)) { $dest = (array) $dest; }
-
-            $dest_number = null;
-            if (isset($dest['destination_number'])) {
-                $dest_number = $dest['destination_number'];
-            } elseif (isset($dest['destinationNumber'])) {
-                $dest_number = $dest['destinationNumber'];
-            }
-            if (empty($dest_number)) { continue; }
-
-            $dest_delay = 0;
-            if (isset($dest['destination_delay'])) {
-                $dest_delay = (int)$dest['destination_delay'];
-            } elseif (isset($dest['destinationDelay'])) {
-                $dest_delay = (int)$dest['destinationDelay'];
-            }
-
-            $dest_timeout = 30;
-            if (isset($dest['destination_timeout'])) {
-                $dest_timeout = (int)$dest['destination_timeout'];
-            } elseif (isset($dest['destinationTimeout'])) {
-                $dest_timeout = (int)$dest['destinationTimeout'];
-            }
-
-            $dest_enabled = "true";
-            if (isset($dest['destination_enabled'])) {
-                $dest_enabled = $dest['destination_enabled'] ? "true" : "false";
-            } elseif (isset($dest['destinationEnabled'])) {
-                $dest_enabled = $dest['destinationEnabled'] ? "true" : "false";
-            }
-
-            // destination_prompt is numeric: null or a number, never an empty string
-            $dest_prompt = null;
-            if (isset($dest['destination_prompt']) && $dest['destination_prompt'] !== '' && $dest['destination_prompt'] !== null) {
-                $dest_prompt = (int)$dest['destination_prompt'];
-            } elseif (isset($dest['destinationPrompt']) && $dest['destinationPrompt'] !== '' && $dest['destinationPrompt'] !== null) {
-                $dest_prompt = (int)$dest['destinationPrompt'];
-            }
-
-            $dest_description = null;
-            if (isset($dest['destination_description']) && $dest['destination_description'] !== '') {
-                $dest_description = $dest['destination_description'];
-            } elseif (isset($dest['destinationDescription']) && $dest['destinationDescription'] !== '') {
-                $dest_description = $dest['destinationDescription'];
-            }
-
-            $rg_dests[] = array(
-                "number" => $dest_number, "delay" => $dest_delay,
-                "timeout" => $dest_timeout, "enabled" => $dest_enabled,
-                "prompt" => $dest_prompt, "description" => $dest_description,
-            );
-        }
-
-        // A ring group with no destinations answers and then drops the caller,
-        // so refuse an empty list rather than writing one.
-        if (count($rg_dests) === 0) {
-            return array("success" => false, "error" => "At least one destination is required");
-        }
-
+    // Replace the destination list (parsed above) when the client sent one.
+    if ($rg_dests !== null) {
         $database = new database;
         $database->execute(
             "DELETE FROM v_ring_group_destinations "
