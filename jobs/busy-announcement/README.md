@@ -62,8 +62,12 @@ The dialplan cache is cleared the way the GUI does for a global dialplan.
 
 ## The default message
 
-Record it as **WAV, mono, 16-bit, 8 kHz** (16 kHz also works), and put it in
-this folder as `busy-announcement.wav` before running `install.sh`. Text:
+`busy-announcement.wav` in this folder is the message `install.sh` installs.
+The current one is **English only** (supplied 2026-11-30 as an MP3, converted
+to WAV mono 16-bit 8 kHz, lowered 3 dB so it does not clip after resampling;
+4.4 s). To replace it, put a new file here under the same name (WAV, mono,
+16-bit, 8 kHz; 16 kHz also works) and run `install.sh` again: it backs up the
+installed one first. Suggested text for a Bangla + English version:
 
 > আপনি যাকে কল করেছেন তিনি এই মুহূর্তে অন্য একটি কলে ব্যস্ত আছেন। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।
 >
