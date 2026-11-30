@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/busy-announcement-helper.php';
+
 $required_params = array("extension_uuid");
 
 function do_action($body) {
@@ -29,6 +31,17 @@ function do_action($body) {
     $parameters = array("domain_uuid" => $ext_domain_uuid);
     $domain = $database->select($sql, $parameters, "row");
     $domain_name = $domain ? $domain["domain_name"] : "";
+
+    // Busy announcement (an Extension Setting): checked before anything is
+    // written, so a bad value changes nothing. "" turns it off.
+    $busy_given = isset($body->busy_announcement);
+    $busy_value = '';
+    if ($busy_given) {
+        list($busy_value, $busy_error) = busy_announcement_resolve($body->busy_announcement, $ext_domain_uuid, $domain_name);
+        if ($busy_error !== null) {
+            return array("error" => $busy_error, "code" => 400);
+        }
+    }
 
     // Build update array
     $array['extensions'][0]['domain_uuid'] = $ext_domain_uuid;
@@ -70,15 +83,23 @@ function do_action($body) {
     $permission = permissions::new();
     $permission->add('extension_edit', 'temp');
 
-    // Execute update using FusionPBX ORM
-    $database = new database;
-    $database->app_name = 'call_forward';
-    $database->app_uuid = '19806921-e8ed-dcff-b325-dd3e5da4959d';
-    $database->save($array);
-    $save_message = $database->message;
+    // Execute update using FusionPBX ORM (only when a v_extensions field was sent)
+    $save_message = null;
+    if (count($requested) > 2) {
+        $database = new database;
+        $database->app_name = 'call_forward';
+        $database->app_uuid = '19806921-e8ed-dcff-b325-dd3e5da4959d';
+        $database->save($array);
+        $save_message = $database->message;
+    }
     unset($array);
 
     $permission->delete('extension_edit', 'temp');
+
+    $busy_save_error = null;
+    if ($busy_given) {
+        $busy_save_error = busy_announcement_save($extension_uuid, $ext_domain_uuid, $busy_value);
+    }
 
     // Clear the cache
     if (class_exists('cache') && !empty($domain_name)) {
@@ -117,6 +138,11 @@ function do_action($body) {
             return array("error" => "Call forward settings were not saved: " . $reason);
         }
     }
+    if ($busy_save_error !== null) {
+        error_log("CALL_FORWARD_UPDATE_ERROR: " . $extension_uuid . ": " . $busy_save_error);
+        return array("error" => "Call forward settings were not saved: " . $busy_save_error);
+    }
+    $busy_now = busy_announcement_values($ext_domain_uuid);
 
     return array(
         "success" => true,
@@ -131,6 +157,7 @@ function do_action($body) {
         "forwardNoAnswerEnabled" => $updated["forward_no_answer_enabled"] === "true",
         "forwardNoAnswerDestination" => $updated["forward_no_answer_destination"],
         "forwardUserNotRegisteredEnabled" => $updated["forward_user_not_registered_enabled"] === "true",
-        "forwardUserNotRegisteredDestination" => $updated["forward_user_not_registered_destination"]
+        "forwardUserNotRegisteredDestination" => $updated["forward_user_not_registered_destination"],
+        "busyAnnouncement" => isset($busy_now[$extension_uuid]) ? $busy_now[$extension_uuid] : ""
     );
 }
