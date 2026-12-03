@@ -56,7 +56,8 @@ function build_speed_dial_xml($dialplan_uuid, $domain_name) {
 
 function clear_speed_dial_cache($domain_name) {
     $cache_file = '/var/cache/fusionpbx/dialplan.' . $domain_name;
-    if (file_exists($cache_file)) {
+    // the name comes from the database and becomes part of a file path: only a plain domain name
+    if (rest_is_domain_name($domain_name) && file_exists($cache_file)) {
         @unlink($cache_file);
     }
 }

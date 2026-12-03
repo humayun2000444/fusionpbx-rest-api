@@ -24,6 +24,19 @@ function do_action($body) {
     $db_domain_uuid = $existing['domain_uuid'];
     $domain_name = $existing['domain_name'];
 
+    // What this request sends is checked before anything is written (2026-12
+    // incident): the extension becomes the destination_number regex; see
+    // time_condition_input_error() for the conditions.
+    if (isset($body->extension) && !rest_is_extension($body->extension)) {
+        return rest_invalid("extension");
+    }
+    if (isset($body->conditions)) {
+        $conditions_error = time_condition_input_error($database, $body->conditions, $db_domain_uuid, $domain_name);
+        if ($conditions_error !== null) {
+            return $conditions_error;
+        }
+    }
+
     // Update dialplan fields if provided
     $updates = array();
     $params = array("dialplan_uuid" => $dialplan_uuid);
@@ -98,7 +111,7 @@ function do_action($body) {
                 "detail_uuid" => $detail_uuid,
                 "domain_uuid" => $db_domain_uuid,
                 "dialplan_uuid" => $dialplan_uuid,
-                "pattern" => '^' . $extension . '$',
+                "pattern" => '^' . preg_quote($extension, '/') . '$',
                 "detail_order" => $order,
                 "detail_group" => $detail_group
             ));

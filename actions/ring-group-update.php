@@ -6,6 +6,15 @@ function do_action($body) {
     global $domain_uuid;
 
     $ring_group_uuid = $body->ring_group_uuid;
+    // written into the dialplan XML below (set ring_group_uuid=...)
+    if (!rest_is_uuid($ring_group_uuid)) {
+        return rest_invalid("ring_group_uuid");
+    }
+    // Written into the dialplan's destination_number expression: an extension (no
+    // quotes, braces or $), regex-quoted there below - 1.* would otherwise take every call (2026-12 incident)
+    if (isset($body->ring_group_extension) && !rest_is_extension($body->ring_group_extension)) {
+        return rest_invalid("ring_group_extension", "expected an extension number");
+    }
 
     // Get current ring group details
     $sql = "SELECT rg.*, d.domain_name FROM v_ring_groups rg
@@ -115,6 +124,41 @@ function do_action($body) {
         $ring_group_timeout_data = $rg_to;
     }
 
+    // The ring group Lua (app.lua ring_groups) runs or dials these on every call:
+    // the timeout action as session:execute(app, data); greeting, ringback,
+    // Alert-Info and the caller ID prefixes as data FreeSWITCH expands (where
+    // ${system(...)} runs a command); caller ID name/number and forward target
+    // inside a bridge dial string or transfer. The values sent are checked
+    // before anything is written (2026-12 incident).
+    if ((isset($body->ring_group_timeout_app) || isset($body->ring_group_timeout_data)) && !empty($ring_group_timeout_app)
+        && ($rg_why = rest_dialplan_app_error($ring_group_timeout_app, $ring_group_timeout_data)) !== null) {
+        return rest_invalid("ring_group_timeout_app", $rg_why);
+    }
+    if (isset($body->ring_group_greeting) && !empty($ring_group_greeting) && ($rg_why = rest_dialplan_data_error($ring_group_greeting)) !== null) {
+        return rest_invalid("ring_group_greeting", $rg_why);
+    }
+    if (isset($body->ring_group_ringback) && !empty($ring_group_ringback)
+        && (rest_dialplan_data_error($ring_group_ringback) !== null || strpbrk((string) $ring_group_ringback, '"<>') !== false)) {
+        return rest_invalid("ring_group_ringback", 'expected a ${variable}, stream or file');
+    }
+    if (isset($body->ring_group_distinctive_ring) && !empty($ring_group_distinctive_ring)
+        && ($rg_why = rest_dialplan_data_error($ring_group_distinctive_ring)) !== null) {
+        return rest_invalid("ring_group_distinctive_ring", $rg_why);
+    }
+    foreach (array("ring_group_caller_id_name", "ring_group_cid_name_prefix") as $rg_field) {
+        if (!empty($body->$rg_field) && !rest_is_caller_id_name($body->$rg_field)) {
+            return rest_invalid($rg_field, "no quotes, braces or commas");
+        }
+    }
+    foreach (array("ring_group_caller_id_number", "ring_group_cid_number_prefix") as $rg_field) {
+        if (!empty($body->$rg_field) && !preg_match('/\A\+?[0-9]{0,32}\z/', (string) rest_str($body->$rg_field))) {
+            return rest_invalid($rg_field, "digits only, optionally led by +");
+        }
+    }
+    if (!empty($body->ring_group_forward_destination) && !rest_is_extension($body->ring_group_forward_destination)) {
+        return rest_invalid("ring_group_forward_destination", "expected an extension or number");
+    }
+
 
     // Handle boolean fields
     if (isset($body->ring_group_forward_enabled)) {
@@ -147,9 +191,9 @@ function do_action($body) {
         $ring_group_enabled = $rg["ring_group_enabled"];
     }
 
-    // Build the dialplan XML
+    // Build the dialplan XML (the extension regex-quoted: it only matches itself)
     $dialplan_xml = "<extension name=\"" . htmlspecialchars($ring_group_name) . "\" continue=\"\" uuid=\"" . $dialplan_uuid . "\">\n";
-    $dialplan_xml .= "\t<condition field=\"destination_number\" expression=\"^" . htmlspecialchars($ring_group_extension) . "$\">\n";
+    $dialplan_xml .= "\t<condition field=\"destination_number\" expression=\"^" . rest_xml(preg_quote((string) $ring_group_extension, '/')) . "$\">\n";
     $dialplan_xml .= "\t\t<action application=\"ring_ready\" data=\"\"/>\n";
     $dialplan_xml .= "\t\t<action application=\"set\" data=\"ring_group_uuid=" . $ring_group_uuid . "\"/>\n";
     $dialplan_xml .= "\t\t<action application=\"lua\" data=\"app.lua ring_groups\"/>\n";
@@ -177,6 +221,13 @@ function do_action($body) {
                 $dest_number = $dest['destinationNumber'];
             }
             if (empty($dest_number)) { continue; }
+            // Dialled by the ring group Lua, a non-numeric member as is: an
+            // extension/number, or a dial string without ${api()} calls, quotes,
+            // braces, commas or | that add channel variables or legs.
+            if (!rest_is_extension($dest_number)
+                && (rest_dialplan_data_error($dest_number) !== null || strpbrk((string) $dest_number, ",|[]{}<>'\"") !== false)) {
+                return rest_invalid("destination_number", "expected an extension or number, or a plain dial string");
+            }
 
             $dest_delay = 0;
             if (isset($dest['destination_delay'])) {

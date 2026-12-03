@@ -52,7 +52,8 @@ function do_action($body) {
             );
             // Clear dialplan cache
             $cache_file = '/var/cache/fusionpbx/dialplan.' . $member['domain_name'];
-            if (file_exists($cache_file)) {
+            // the name comes from the database and becomes part of a file path: only a plain domain name
+            if (rest_is_domain_name($member['domain_name']) && file_exists($cache_file)) {
                 @unlink($cache_file);
             }
         }

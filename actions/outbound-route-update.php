@@ -3,6 +3,41 @@ require_once(__DIR__ . '/outbound-route-xml-helper.php');
 $required_params = array("dialplan_uuid");
 
 function do_action($body) {
+    // The values sent end up in the dialplan XML - continue="..." as is - or in
+    // the bridge data and the condition expression, which FreeSWITCH expands when
+    // the call runs (${system(...)} runs a command). The route is updated in
+    // several steps, so all of it is checked first (2026-12 incident).
+    if (!rest_is_uuid($body->dialplan_uuid)) {
+        return rest_invalid("dialplan_uuid");
+    }
+    $dialplan_continue = isset($body->dialplan_continue) ? $body->dialplan_continue : null;
+    if (is_bool($dialplan_continue)) {
+        $dialplan_continue = $dialplan_continue ? "true" : "false";
+    }
+    if ($dialplan_continue !== null && $dialplan_continue !== "true" && $dialplan_continue !== "false") {
+        return rest_invalid("dialplan_continue", "expected true or false");
+    }
+    if (isset($body->dialplan_context) && !rest_is_context($body->dialplan_context)) {
+        return rest_invalid("dialplan_context");
+    }
+    if (isset($body->dialplan_order) && !preg_match('/\A[0-9]{1,9}\z/', (string) rest_str($body->dialplan_order))) {
+        return rest_invalid("dialplan_order", "expected a number");
+    }
+    if (isset($body->gateway_uuid) && !rest_is_uuid($body->gateway_uuid)) {
+        return rest_invalid("gateway_uuid");
+    }
+    if (isset($body->prefix) && $body->prefix !== '' && !preg_match('/\A[0-9+*#]{1,16}\z/', (string) rest_str($body->prefix))) {
+        return rest_invalid("prefix", "digits, +, * and # only");
+    }
+    // a regex for the condition: no control characters and no ${api(...)} call
+    if (isset($body->destination_pattern) && ($why = rest_dialplan_data_error($body->destination_pattern)) !== null) {
+        return rest_invalid("destination_pattern", $why);
+    }
+    // FreeSWITCH expands variables in condition expressions too: no ${ at all in a pattern
+    if (isset($body->destination_pattern) && strpos((string) $body->destination_pattern, '${') !== false) {
+        return rest_invalid("destination_pattern", "no \${...} in a pattern");
+    }
+
     // Check if route exists
     $sql = "SELECT dialplan_uuid, dialplan_context FROM v_dialplans WHERE dialplan_uuid = :dialplan_uuid";
     $parameters = array("dialplan_uuid" => $body->dialplan_uuid);
@@ -35,7 +70,7 @@ function do_action($body) {
     }
     if(isset($body->dialplan_continue)) {
         $updates[] = "dialplan_continue = :dialplan_continue";
-        $parameters["dialplan_continue"] = $body->dialplan_continue;
+        $parameters["dialplan_continue"] = $dialplan_continue;
     }
     if(isset($body->dialplan_order)) {
         $updates[] = "dialplan_order = :dialplan_order";

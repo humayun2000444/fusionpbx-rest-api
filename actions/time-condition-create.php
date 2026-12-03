@@ -25,6 +25,16 @@ function do_action($body) {
     }
     $domain_name = $domain_result['domain_name'];
 
+    // Checked before anything is written (2026-12 incident): the extension
+    // becomes the destination_number regex; see time_condition_input_error().
+    if (!rest_is_extension($extension)) {
+        return rest_invalid("extension");
+    }
+    $conditions_error = time_condition_input_error($database, $conditions, $db_domain_uuid, $domain_name);
+    if ($conditions_error !== null) {
+        return $conditions_error;
+    }
+
     // Check if extension already used
     $sql_check = "SELECT dialplan_uuid FROM v_dialplans
                   WHERE domain_uuid = :domain_uuid AND dialplan_number = :extension
@@ -114,7 +124,7 @@ function do_action($body) {
             "detail_uuid" => $detail_uuid,
             "domain_uuid" => $db_domain_uuid,
             "dialplan_uuid" => $dialplan_uuid,
-            "pattern" => '^' . $extension . '$',
+            "pattern" => '^' . preg_quote($extension, '/') . '$',
             "detail_order" => $order,
             "detail_group" => $detail_group
         ));

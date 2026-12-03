@@ -20,6 +20,7 @@
 $document_root = '/var/www/fusionpbx';
 require_once $document_root . '/resources/require.php';
 require_once $document_root . '/resources/classes/database.php';
+require_once dirname(__DIR__) . '/lib/input_validation.php';
 
 date_default_timezone_set('Asia/Dhaka');
 
@@ -209,6 +210,18 @@ function get_abandon_rate($database, $call_broadcast_uuid) {
 function originate_call($fp, $lead, $broadcast, $domain_name, $database) {
     $phone = $lead['phone_number'];
     $lead_uuid = $lead['call_broadcast_lead_uuid'];
+
+    // The number goes into the originate command: a lead that is not a plain number is failed, not dialled
+    if (!rest_is_phone_number($phone)) {
+        dialer_log("[originate] lead $lead_uuid has an invalid phone number - marked failed, not dialled");
+        $database->execute(
+            "UPDATE v_call_broadcast_leads SET lead_status = 'failed', hangup_cause = 'INVALID_NUMBER_FORMAT',
+             update_date = NOW() WHERE call_broadcast_lead_uuid = :uuid",
+            array("uuid" => $lead_uuid)
+        );
+        return false;
+    }
+
     $call_broadcast_uuid = $broadcast['call_broadcast_uuid'];
     $domain_uuid = $broadcast['domain_uuid'];
 
@@ -264,7 +277,8 @@ function originate_call($fp, $lead, $broadcast, $domain_name, $database) {
 
     if ($avmd) {
         if ($playback_file === '') {
-            $vars .= ":amd_destination=$destination";
+            // quoted: "<extension> XML <context>" holds spaces, which would split the originate arguments
+            $vars .= ":amd_destination='$destination'";
         }
         $vars .= ":execute_on_answer='wait_for_silence 200 25 3 4000'";
     }
@@ -307,6 +321,57 @@ function adjust_dial_ratio($current_ratio, $abandon_rate, $max_abandon_rate, $ba
         return min($base_ratio, round($new_ratio, 2));
     }
     return $current_ratio;
+}
+
+// Broadcast values end up in the originate command that places each call:
+// the destination as the extension to dial (for 'playback', a file name in a
+// variable), the rest as variables in a {^^:name='value':...} list.
+// FreeSWITCH's originate strips those single quotes BEFORE it splits the list
+// on ':', so the quoting does not protect a ':' - free text holding one could
+// add a variable such as execute_on_answer. Hence the ':' checks on top of
+// the shared validators (2026-12 incident). Defined in each call-broadcast
+// file that needs them: those files are loaded independently.
+if (!function_exists('broadcast_destination_ok')) {
+    /** A recording file name for a 'playback' broadcast, otherwise an extension, optionally "<extension> XML <context>". */
+    function broadcast_destination_ok($type, $data) {
+        if ($type === 'playback') return rest_is_quotable_text($data, 255) && strpos($data, ':') === false;
+        return preg_match('/\A(\S+)(?: +XML +(\S+))?\z/', (string) rest_str($data), $m) === 1
+            && rest_is_extension($m[1]) && (empty($m[2]) || rest_is_context($m[2]));
+    }
+}
+
+if (!function_exists('broadcast_field_error')) {
+    /**
+     * The 400 reply for the first value in $b that may not go into that command,
+     * or null. $b holds v_call_broadcasts columns, plus the domain_name /
+     * toll_allow a caller resolved for the command. Empty values are skipped:
+     * the callers use defaults for those.
+     */
+    function broadcast_field_error($b) {
+        $v = function ($k) use ($b) { return isset($b[$k]) && $b[$k] !== '' ? $b[$k] : null; };
+        $type = trim((string) rest_str($v('broadcast_destination_type')));
+        if (($x = $v('broadcast_caller_id_name')) !== null && !(rest_is_caller_id_name($x) && strpos($x, ':') === false)) {
+            return rest_invalid('broadcast_caller_id_name', 'printable text without quotes, brackets, commas or colons');
+        }
+        if (($x = $v('broadcast_caller_id_number')) !== null && !rest_is_caller_id_number_list($x)) {
+            return rest_invalid('broadcast_caller_id_number', 'comma-separated numbers, digits optionally led by +');
+        }
+        if (($x = $v('broadcast_destination_data')) !== null && !broadcast_destination_ok($type, $x)) {
+            return rest_invalid('broadcast_destination_data', $type === 'playback'
+                ? 'a recording file name without quotes, brackets or colons' : 'an extension, or "<extension> XML <context>"');
+        }
+        if (($x = $v('broadcast_accountcode')) !== null && !(rest_is_quotable_text($x, 255) && strpos($x, ':') === false)) {
+            return rest_invalid('broadcast_accountcode', 'printable text without quotes, brackets or colons');
+        }
+        foreach (array('broadcast_toll_allow', 'toll_allow') as $k) {
+            if (($x = $v($k)) !== null && !rest_is_toll_allow($x)) return rest_invalid($k, 'letters, digits, spaces and . _ : , - only');
+        }
+        foreach (array('call_broadcast_uuid', 'domain_uuid') as $k) {
+            if (($x = $v($k)) !== null && !rest_is_uuid($x)) return rest_invalid($k, 'not a UUID');
+        }
+        if (($x = $v('domain_name')) !== null && !rest_is_domain_name($x)) return rest_invalid('domain_name', 'not a domain name');
+        return null;
+    }
 }
 
 // ==================== MAIN LOOP ====================
@@ -372,6 +437,20 @@ while ($running) {
         );
         $domain_name = $domain_row ? $domain_row['domain_name'] : 'default';
 
+        // Stored values go into the ESL commands below (queue lookup, originate): a row that could inject into
+        // them is not dialled but set back to idle, so start reports why (2026-12 incident)
+        $toll_allow = isset($broadcast['broadcast_toll_allow']) ? trim((string) $broadcast['broadcast_toll_allow']) : '';
+        $invalid = broadcast_field_error(array('domain_name' => $domain_name,
+            'toll_allow' => $toll_allow !== '' ? $toll_allow : broadcast_default_toll_allow($database)) + $broadcast);
+        if ($invalid !== null) {
+            dialer_log("[$name] not dialling, " . $invalid['error'] . " - set back to idle");
+            $database->execute(
+                "UPDATE v_call_broadcasts SET broadcast_status = 'idle', update_date = NOW() WHERE call_broadcast_uuid = :uuid",
+                array("uuid" => $uuid)
+            );
+            continue;
+        }
+
         // 1. Get available agents in the destination queue.
         // A playback campaign connects nobody, so there are no agents to count -
         // pace it by the concurrent limit alone, or it would never dial.
@@ -431,7 +510,9 @@ while ($running) {
         // 6. Originate calls
         $dialed = 0;
         foreach ($leads as $lead) {
-            originate_call($fp, $lead, $broadcast, $domain_name, $database);
+            if (originate_call($fp, $lead, $broadcast, $domain_name, $database) === false) {
+                continue; // not a plain number: already marked failed
+            }
 
             // Mark lead as calling
             $database->execute(

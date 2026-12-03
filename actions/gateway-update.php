@@ -21,11 +21,21 @@ $required_params = array("gateway_uuid");
 function gw_update_gone($profile, $name) {
     $out = class_exists('event_socket')
         ? (string) event_socket::api("sofia status gateway " . $name)
-        : (string) shell_exec("/usr/bin/fs_cli -x 'sofia status gateway " . $name . "' 2>&1");
+        : (string) rest_fs_cli("sofia status gateway " . $name);
     return stripos($out, 'Invalid Gateway') !== false || trim($out) === '';
 }
 
 function do_action($body) {
+    // gateway_uuid and profile end up in "sofia profile <p> killgw|rescan <uuid>"
+    // ESL commands and fs_cli shell commands: a canonical uuid and a SIP profile
+    // this switch has, nothing else.
+    if (!rest_is_uuid($body->gateway_uuid)) {
+        return rest_invalid('gateway_uuid');
+    }
+    if (isset($body->profile) && !rest_sofia_profile_exists($body->profile)) {
+        return rest_invalid('profile', 'not a SIP profile on this switch');
+    }
+
     // Check if gateway exists (and remember the profile it is running on now)
     $sql = "SELECT gateway_uuid, profile FROM v_gateways WHERE gateway_uuid = :gateway_uuid";
     $parameters["gateway_uuid"] = $body->gateway_uuid;
@@ -174,14 +184,18 @@ function do_action($body) {
     $reload_output = "";
     $reload_success = false;
     $name = strtolower($body->gateway_uuid);
-    $profiles = array_values(array_unique(array($old_profile, $profile)));
+    // Stored profile names are re-checked: they reach ESL and the shell.
+    if (!rest_is_profile_name($profile)) {
+        return array("error" => "stored profile name of this gateway is not usable", "code" => 500);
+    }
+    $profiles = array_values(array_unique(array_filter(array($old_profile, $profile), 'rest_is_profile_name')));
     $steps = array();
 
     $api = function ($cmd) {
         if (class_exists('event_socket') && event_socket::create()) {
             return trim((string) event_socket::api($cmd));
         }
-        return trim((string) shell_exec("/usr/bin/fs_cli -x '" . $cmd . "' 2>&1"));
+        return trim((string) rest_fs_cli($cmd));
     };
 
     // The switch builds sofia.conf from the database; drop its cached copy.

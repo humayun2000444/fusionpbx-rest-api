@@ -16,6 +16,10 @@ function do_action($body) {
     // Get profile for reload
     $profile = isset($existing["profile"]) ? $existing["profile"] : "external";
     $gateway_name = $existing["gateway"];
+    // The stored profile name goes into ESL and fs_cli shell commands below.
+    if (!rest_is_profile_name($profile)) {
+        return array("error" => "stored profile name of this gateway is not usable", "code" => 500);
+    }
 
     // Delete the gateway
     $sql = "DELETE FROM v_gateways WHERE gateway_uuid = :gateway_uuid";
@@ -52,9 +56,9 @@ function do_action($body) {
 
     // Fallback to fs_cli if event socket failed
     if (!$reload_success) {
-        $reload_output = shell_exec("/usr/bin/fs_cli -x 'sofia profile " . $profile . " rescan' 2>&1");
+        $reload_output = rest_fs_cli("sofia profile " . $profile . " rescan");
         usleep(500000);
-        shell_exec("/usr/bin/fs_cli -x 'reloadxml' 2>&1");
+        rest_fs_cli("reloadxml");
         $reload_success = ($reload_output !== null && strpos($reload_output, 'err') === false);
     }
 

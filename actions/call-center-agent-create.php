@@ -35,6 +35,16 @@ function do_action($body) {
     }
     $user_uuid = isset($body->userUuid) ? $body->userUuid : (isset($body->user_uuid) ? $body->user_uuid : null);
 
+    // The contact is sent to mod_callcenter inside quotes in an ESL command and
+    // dialled by the switch; no_answer_delay_time was the one number not cast
+    // with intval(). Checked before anything is saved (2026-12 incident).
+    if (!rest_is_dial_string($agent_contact)) {
+        return rest_invalid('agentContact', 'not a usable dial string');
+    }
+    if (!rest_is_uint($agent_no_answer_delay_time)) {
+        return rest_invalid('agentNoAnswerDelayTime', 'expected a whole number');
+    }
+
     // Validate agent type
     $valid_types = array('callback', 'uuid-standby');
     if (!in_array($agent_type, $valid_types)) {

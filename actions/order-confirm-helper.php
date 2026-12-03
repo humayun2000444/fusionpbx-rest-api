@@ -14,6 +14,9 @@
  *   oc_originate()    - place the outbound call into the Lua IVR via ESL
  */
 
+// The worker and the TTS CLI load this file without rest.php, which is what loads the validators otherwise.
+require_once dirname(__DIR__) . '/lib/input_validation.php';
+
 if (!function_exists('oc_get_config')) {
 
 /** Global (CCL-wide) TTS credentials.
@@ -616,11 +619,14 @@ function oc_build_playback($config, $call) {
     foreach ($opts as $o) {
         $d = isset($o['digit']) ? preg_replace('/[^0-9]/','',substr((string)$o['digit'],0,1)) : '';
         if ($d === '') continue;
-        $a = isset($o['action']) ? $o['action'] : 'api';
+        // ~ and newline frame the map, so an action holding them could smuggle in its own transfer target
+        $a = isset($o['action']) ? str_replace(array("~","\n"),'', $o['action']) : 'api';
         if ($a === 'callback') $a = 'api';                 // legacy alias
         $v = ($a === 'transfer')
             ? str_replace(array("~","\n"),'', (isset($o['transferTo']) ? $o['transferTo'] : (isset($o['value']) ? $o['value'] : '')))
             : '';
+        // The IVR transfers the call to this: extension / number syntax only, else left empty as in the default map (2026-12 incident)
+        if ($v !== '' && !rest_is_dial_number($v)) $v = '';
         $l = isset($o['label']) ? str_replace(array("~","\n"),'',$o['label']) : '';
         $sayt = ($language === 'bn') ? (isset($o['sayBn']) ? $o['sayBn'] : '') : (isset($o['sayEn']) ? $o['sayEn'] : '');
         $sayspec = ($sayt !== '') ? oc_generate_tts_chain($config, $sayt, $vars, $language) : $ack;
@@ -683,6 +689,22 @@ function oc_originate($database, $call, $config) {
             attempts = attempts + 1, last_attempt_date = NOW() WHERE call_uuid = :c",
             array('c' => $call['call_uuid']));
         return array('ok' => false, 'error' => 'No outbound gateway found for domain');
+    }
+
+    // Every value below goes into the originate command, and the call row / domain config may predate the
+    // request checks: refuse anything that could inject into it (2026-12 incident)
+    $invalid = null;
+    if (!rest_is_phone_number($call['phone'])) $invalid = 'phone';
+    elseif ((string) $cid_num !== '' && !rest_is_caller_id_number($cid_num)) $invalid = 'caller_id_number';
+    elseif (!rest_is_caller_id_name($cid_name)) $invalid = 'caller_id_name';
+    elseif ((string) $support !== '' && !rest_is_dial_number($support)) $invalid = 'support_number';
+    elseif (!rest_is_domain_name($domain_name)) $invalid = 'domain_name';
+    elseif (!rest_is_uuid($gateway_uuid) || !rest_is_uuid($call['call_uuid']) || !rest_is_uuid($domain_uuid)) $invalid = 'uuid';
+    if ($invalid !== null) {
+        $database->execute("UPDATE v_order_confirm_calls SET status='failed', disposition='invalid_data',
+            attempts = attempts + 1, last_attempt_date = NOW() WHERE call_uuid = :c",
+            array('c' => $call['call_uuid']));
+        return array('ok' => false, 'error' => 'Not dialled: invalid ' . $invalid);
     }
 
     // Channel variables. Values with commas/spaces are single-quoted so the

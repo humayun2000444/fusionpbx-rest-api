@@ -37,7 +37,8 @@ function do_action($body) {
 
     $db_domain_uuid = isset($body->domain_uuid) ? $body->domain_uuid :
                       (isset($body->domainUuid) ? $body->domainUuid : $domain_uuid);
-    $phone    = isset($body->phone) ? trim($body->phone) : null;
+    // Stored normalized: the worker dials it as part of an originate command (2026-12 incident)
+    $phone    = isset($body->phone) ? rest_normalize_phone(trim((string) rest_str($body->phone))) : null;
     // Generic reference id. Accepts reference/ref (industry-neutral) as well as
     // order_id/orderId (legacy ecommerce) — all map to the same stored column, so
     // a hospital sends "reference": appointment-id, an ecommerce site "order_id".
@@ -65,6 +66,16 @@ function do_action($body) {
     $support_number = isset($body->support_number) ? $body->support_number :
                       (isset($body->supportNumber) ? $body->supportNumber : '');
     $metadata = isset($body->metadata) ? json_encode($body->metadata) : '{}';
+
+    // The phone and the support number (the IVR's transfer target) go into the originate command for the call:
+    // refuse anything that could inject into it (2026-12 incident)
+    if (!rest_is_phone_number($phone)) {
+        return array("success" => false) + rest_invalid('phone', 'digits, optionally led by +');
+    }
+    if (is_string($support_number)) $support_number = trim($support_number);
+    if ($support_number !== '' && !rest_is_dial_number($support_number)) {
+        return array("success" => false) + rest_invalid('support_number', 'an extension or phone number');
+    }
 
     $database = new database;
 

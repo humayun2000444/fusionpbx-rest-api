@@ -19,6 +19,23 @@ function do_action($body) {
     $cid_prefix = isset($body->cidPrefix) ? $body->cidPrefix : (isset($body->cid_prefix) ? $body->cid_prefix : 'Boss: ');
     $enabled = isset($body->enabled) ? $body->enabled : 'true';
 
+    // These are written into the pair's dialplan XML and the busy-check lua's
+    // command line, where FreeSWITCH expands ${...}: check before writing (2026-12 incident)
+    $bs_checks = array(
+        "bossExtension" => array('boss_extension', $boss_ext),
+        "secretaryExtension" => array('secretary_extension', $secretary_ext),
+        "bossName" => array('boss_name', $boss_name),
+        "secretaryName" => array('secretary_name', $secretary_name),
+        "mode" => array('mode', $mode),
+        "vipList" => array('vip_list', $vip_list),
+        "cidPrefix" => array('cid_prefix', $cid_prefix),
+    );
+    foreach ($bs_checks as $api_key => $check) {
+        if (($why = bs_value_error($check[0], $check[1])) !== null) {
+            return rest_invalid($api_key, $why);
+        }
+    }
+
     $database = new database;
 
     // Get domain name
@@ -26,6 +43,8 @@ function do_action($body) {
         array("uuid" => $db_domain_uuid), "row");
     if (!$domain_result) return array("error" => "Domain not found");
     $domain_name = $domain_result['domain_name'];
+    // also written into the dialplan (transfer and lua data)
+    if (!rest_is_domain_name($domain_name)) return array("error" => "Domain name is not usable in a dialplan", "code" => 500);
 
     // Check duplicate
     $existing = $database->select(
@@ -59,8 +78,10 @@ function do_action($body) {
 
     // Generate dialplan
     if ($enabled === 'true' && $mode !== 'off') {
-        generate_boss_secretary_dialplan($database, $dialplan_uuid, $db_domain_uuid, $domain_name,
-            $boss_ext, $secretary_ext, $mode, $vip_list, $ring_timeout, $cid_prefix, $boss_name);
+        if (!generate_boss_secretary_dialplan($database, $dialplan_uuid, $db_domain_uuid, $domain_name,
+            $boss_ext, $secretary_ext, $mode, $vip_list, $ring_timeout, $cid_prefix, $boss_name)) {
+            return array("error" => "Boss-Secretary pair saved, but its dialplan was not written: invalid values");
+        }
     }
 
     // Clear cache and reload dialplan

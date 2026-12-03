@@ -35,9 +35,16 @@ function do_action($body) {
         return array("success" => false, "error" => "Either domainUuid or domainName is required");
     }
 
-    // Validate prefix: must be 1-4 digits
-    if (!preg_match('/^\d{1,4}$/', $prefix)) {
+    // Validate prefix: must be 1-4 digits (\z, not $: "$" also accepts a trailing newline)
+    if (!preg_match('/\A\d{1,4}\z/', (string) rest_str($prefix))) {
         return array("success" => false, "error" => "branchPrefix must be 1-4 digits (e.g., 10, 20, 100)");
+    }
+
+    // branch-dialplan-generate writes the label into the members' dialplans
+    // (extension name, caller ID name), and this endpoint takes no token
+    // (lib/branch-scope.php): no quotes, braces or commas (2026-12 incident).
+    if (!empty($label) && !rest_is_caller_id_name($label, 64)) {
+        return array("success" => false, "error" => "branchLabel must be at most 64 characters, without quotes, braces or commas", "code" => 400);
     }
 
     $database = new database;

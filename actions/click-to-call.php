@@ -21,6 +21,29 @@ function do_action($body) {
         return array("error" => "destination_number is required");
     }
 
+    // Every value below goes into one originate command, sent over ESL or, as a
+    // fallback, inside a double-quoted shell string (where $(...) and backticks
+    // still ran). A comma or } in a value adds channel variables such as
+    // execute_on_answer, a space adds originate arguments such as &system(...),
+    // a newline starts a new ESL command. Accept only what each value is.
+    if (!rest_is_extension($agent_extension)) {
+        return rest_invalid('agent_extension', 'expected an extension');
+    }
+    if (!rest_is_dial_number($destination_number)) {
+        return rest_invalid('destination_number', 'expected a number or extension');
+    }
+    if (isset($body->caller_id_number) && $caller_id_number !== "") {
+        if (!rest_is_caller_id_number($caller_id_number)) {
+            return rest_invalid('caller_id_number', 'digits and + only');
+        }
+    }
+    if ($domain_uuid !== "" && !rest_is_uuid($domain_uuid)) {
+        return rest_invalid('domain_uuid');
+    }
+    if ($domain_name !== "" && !rest_is_domain_name($domain_name)) {
+        return rest_invalid('domain_name');
+    }
+
     // Resolve domain_name if not provided
     if (empty($domain_name) && !empty($domain_uuid)) {
         global $db;
@@ -35,6 +58,10 @@ function do_action($body) {
         }
         if (empty($domain_name)) {
             $domain_name = "hippbx.btcliptelephony.gov.bd";
+        }
+        // Looked up from v_domains: checked like a domain_name from the request.
+        if (!rest_is_domain_name($domain_name)) {
+            return array("error" => "domain name of this domain is not usable", "code" => 500);
         }
     }
 
@@ -64,9 +91,9 @@ function do_action($body) {
             }
         }
 
-        // Fallback to fs_cli
+        // Fallback to fs_cli (the whole command as one shell argument)
         if ($result === null) {
-            $result = @shell_exec("/usr/bin/fs_cli -x \"" . str_replace('"', '\\"', $originate_cmd) . "\" 2>&1");
+            $result = @rest_fs_cli($originate_cmd);
         }
 
         if ($result !== null && strpos($result, "+OK") !== false) {

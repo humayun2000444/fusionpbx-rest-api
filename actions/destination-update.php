@@ -16,6 +16,15 @@ function do_action($body) {
         return array("error" => "Destination not found");
     }
 
+    // What this request sends into the dialplan (the number's regex, the
+    // context) is checked before anything is written (2026-12 incident).
+    if (isset($body->destination_number) && !rest_is_extension($body->destination_number)) {
+        return rest_invalid("destination_number");
+    }
+    if (isset($body->destination_context) && !rest_is_context($body->destination_context)) {
+        return rest_invalid("destination_context");
+    }
+
     // Ringback: only touched when the client sends it ("" clears it). Checked
     // before anything is written. See destination-helper.php.
     $ringback_given = isset($body->destination_ringback);
@@ -24,6 +33,10 @@ function do_action($body) {
         list($destination_ringback, $ringback_error) = destination_ringback_resolve($body->destination_ringback, $destination['domain_uuid']);
         if ($ringback_error) {
             return array("error" => $ringback_error, "code" => 400);
+        }
+        // The resolved value can carry a stored file name: no ${api()} through it.
+        if ($destination_ringback !== '' && !rest_is_ringback($destination_ringback)) {
+            return rest_invalid("destination_ringback");
         }
     }
 
@@ -106,6 +119,13 @@ function do_action($body) {
         // Auto-append "XML domain_name" for transfer apps if not already present
         if ($app == 'transfer' && !empty($data) && stripos($data, 'XML') === false) {
             $data = $data . ' XML ' . $destination['domain_name'];
+        }
+        // The pair the dialplan below is rebuilt with, checked before the first
+        // write: it runs on every call to the number, so no system apps, inline
+        // lua, ${api()} calls or exec variables (2026-12 incident).
+        $action_error = rest_dialplan_app_error($app, $data);
+        if ($action_error !== null) {
+            return rest_invalid("destination_app/destination_data", $action_error);
         }
         $destination_actions = array(
             array(
@@ -262,7 +282,9 @@ function do_action($body) {
     $dest_number = isset($body->destination_number) ? $body->destination_number : $destination['destination_number'];
     $old_dest_number = $destination['destination_number'];
 
-    if (class_exists('cache')) {
+    // A cache key reaches an ESL "memcache delete" or a file name, and the
+    // context / old number may be stored values: only well-formed ones go in.
+    if (class_exists('cache') && rest_is_context($context)) {
         $cache = new cache;
 
         if ($dialplan_mode == 'multiple') {
@@ -272,11 +294,13 @@ function do_action($body) {
 
         if ($dialplan_mode == 'single') {
             // Clear old destination number cache
-            $cache->delete("dialplan:" . $context . ":" . $old_dest_number);
-            $cache->delete("dialplan:" . $context . ":+" . $old_dest_number);
+            if (rest_is_extension($old_dest_number)) {
+                $cache->delete("dialplan:" . $context . ":" . $old_dest_number);
+                $cache->delete("dialplan:" . $context . ":+" . $old_dest_number);
+            }
 
             // Clear new destination number cache (if changed)
-            if ($dest_number != $old_dest_number) {
+            if ($dest_number != $old_dest_number && rest_is_extension($dest_number)) {
                 $cache->delete("dialplan:" . $context . ":" . $dest_number);
                 $cache->delete("dialplan:" . $context . ":+" . $dest_number);
             }
@@ -358,10 +382,10 @@ function insert_detail_inline($dialplan_uuid, $domain_uuid, $tag, $type, $data, 
 }
 
 function generate_destination_xml($dialplan_uuid, $destination_number, $domain_uuid, $domain_name, $regex, $app, $data, $ringback = '', $record = false, $record_extension = 'mp3') {
-    $xml = '<extension name="' . htmlspecialchars($destination_number) . '" continue="false" uuid="' . $dialplan_uuid . '">' . "\n";
+    $xml = '<extension name="' . htmlspecialchars($destination_number) . '" continue="false" uuid="' . rest_xml($dialplan_uuid) . '">' . "\n";
     $xml .= "\t" . '<condition field="destination_number" expression="' . htmlspecialchars($regex) . '">' . "\n";
     $xml .= "\t\t" . '<action application="export" data="call_direction=inbound" inline="true"/>' . "\n";
-    $xml .= "\t\t" . '<action application="set" data="domain_uuid=' . $domain_uuid . '" inline="true"/>' . "\n";
+    $xml .= "\t\t" . '<action application="set" data="domain_uuid=' . rest_xml($domain_uuid) . '" inline="true"/>' . "\n";
     $xml .= "\t\t" . '<action application="set" data="domain_name=' . htmlspecialchars($domain_name) . '" inline="true"/>' . "\n";
     // Record Calls, then ringback: the GUI's XML order (see destination-helper.php).
     $xml .= destination_record_xml($record, $record_extension);

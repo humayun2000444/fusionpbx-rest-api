@@ -12,6 +12,15 @@ function do_action($body) {
     // Get domain_uuid - use provided or global
     $dest_domain_uuid = isset($body->domain_uuid) ? $body->domain_uuid : $domain_uuid;
 
+    // Checked before anything is written: domain_uuid goes into the dialplan
+    // XML as "domain_uuid=...", the number into its regex (2026-12 incident).
+    if (isset($body->domain_uuid) && !rest_is_uuid($body->domain_uuid)) {
+        return rest_invalid("domain_uuid");
+    }
+    if (!rest_is_extension($body->destination_number)) {
+        return rest_invalid("destination_number");
+    }
+
     // Get domain name for context
     $sql = "SELECT domain_name FROM v_domains WHERE domain_uuid = :domain_uuid";
     $parameters = array("domain_uuid" => $dest_domain_uuid);
@@ -30,9 +39,16 @@ function do_action($body) {
     if ($ringback_error) {
         return array("error" => $ringback_error, "code" => 400);
     }
+    // The resolved value can carry a stored file name: no ${api()} through it.
+    if ($destination_ringback !== '' && !rest_is_ringback($destination_ringback)) {
+        return rest_invalid("destination_ringback");
+    }
 
     // Get context - default to "public" for inbound
     $context = isset($body->destination_context) ? $body->destination_context : "public";
+    if (!rest_is_context($context)) {
+        return rest_invalid("destination_context");
+    }
 
     // Get destination type - default to "inbound"
     $destination_type = isset($body->destination_type) ? $body->destination_type : "inbound";
@@ -55,6 +71,13 @@ function do_action($body) {
     // Add XML domain_name suffix for transfer apps if not already present
     if ($dest_app == 'transfer' && !empty($destination_data) && stripos($destination_data, 'XML') === false) {
         $destination_data = $destination_data . ' XML ' . $domain_name;
+    }
+
+    // The action runs on every call to the number: no system apps, inline lua,
+    // ${api()} calls or exec variables (2026-12 incident).
+    $action_error = rest_dialplan_app_error($dest_app, $destination_data);
+    if ($action_error !== null) {
+        return rest_invalid("destination_app/destination_data", $action_error);
     }
 
     // Get enabled status
@@ -307,10 +330,10 @@ function insert_detail_inline($dialplan_uuid, $domain_uuid, $tag, $type, $data, 
 }
 
 function generate_destination_xml($dialplan_uuid, $destination_number, $domain_uuid, $domain_name, $regex, $app, $data, $ringback = '', $record = false, $record_extension = 'mp3') {
-    $xml = '<extension name="' . htmlspecialchars($destination_number) . '" continue="false" uuid="' . $dialplan_uuid . '">' . "\n";
+    $xml = '<extension name="' . htmlspecialchars($destination_number) . '" continue="false" uuid="' . rest_xml($dialplan_uuid) . '">' . "\n";
     $xml .= "\t" . '<condition field="destination_number" expression="' . htmlspecialchars($regex) . '">' . "\n";
     $xml .= "\t\t" . '<action application="export" data="call_direction=inbound" inline="true"/>' . "\n";
-    $xml .= "\t\t" . '<action application="set" data="domain_uuid=' . $domain_uuid . '" inline="true"/>' . "\n";
+    $xml .= "\t\t" . '<action application="set" data="domain_uuid=' . rest_xml($domain_uuid) . '" inline="true"/>' . "\n";
     $xml .= "\t\t" . '<action application="set" data="domain_name=' . htmlspecialchars($domain_name) . '" inline="true"/>' . "\n";
     // Record Calls, then ringback: the GUI's XML order (see destination-helper.php).
     $xml .= destination_record_xml($record, $record_extension);

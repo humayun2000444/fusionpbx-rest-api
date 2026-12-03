@@ -7,6 +7,51 @@ function do_action($body) {
     // Outbound routes app_uuid
     $outbound_app_uuid = '8c914ec3-9fc0-8ab5-4cda-6c9288bdc9a3';
 
+    // Every value below is written into the dialplan XML - continue="..." as is -
+    // or into action data and condition expressions, which FreeSWITCH expands when
+    // the call runs (${system(...)} runs a command). The route is written in
+    // several steps, so all of it is checked first (2026-12 incident).
+    $dialplan_continue = isset($body->dialplan_continue) ? $body->dialplan_continue : "false";
+    if (is_bool($dialplan_continue)) {
+        $dialplan_continue = $dialplan_continue ? "true" : "false";
+    }
+    if ($dialplan_continue !== "true" && $dialplan_continue !== "false") {
+        return rest_invalid("dialplan_continue", "expected true or false");
+    }
+    if (!rest_is_uuid($body->gateway_uuid)) {
+        return rest_invalid("gateway_uuid");
+    }
+    // a regex for the condition: no control characters and no ${api(...)} call
+    if (($why = rest_dialplan_data_error($body->destination_pattern)) !== null) {
+        return rest_invalid("destination_pattern", $why);
+    }
+    // FreeSWITCH expands variables in condition expressions too: no ${ at all in a pattern
+    if (strpos((string) $body->destination_pattern, '${') !== false) {
+        return rest_invalid("destination_pattern", "no \${...} in a pattern");
+    }
+    if (isset($body->context) && $body->context !== '' && !rest_is_context($body->context)) {
+        return rest_invalid("context");
+    }
+    if (isset($body->dialplan_order) && !preg_match('/\A[0-9]{1,9}\z/', (string) rest_str($body->dialplan_order))) {
+        return rest_invalid("dialplan_order", "expected a number");
+    }
+    if (isset($body->prefix) && $body->prefix !== '' && !preg_match('/\A[0-9+*#]{1,16}\z/', (string) rest_str($body->prefix))) {
+        return rest_invalid("prefix", "digits, +, * and # only");
+    }
+    // like "$1", "880$1" or "$1$2": no braces, so no ${...}
+    foreach (array("bridge_suffix", "callee_id_number") as $field) {
+        if (isset($body->$field) && $body->$field !== '' && !preg_match('/\A[0-9A-Za-z+*#$_.-]{1,64}\z/', (string) rest_str($body->$field))) {
+            return rest_invalid($field, 'digits, letters, $n captures and + * # _ . - only');
+        }
+    }
+    if (isset($body->continue_on_fail) && $body->continue_on_fail !== '' && !preg_match('/\A[0-9A-Za-z_,]{1,255}\z/', (string) rest_str($body->continue_on_fail))) {
+        return rest_invalid("continue_on_fail", "expected comma-separated causes");
+    }
+    // the expression of a ${toll_allow} condition: one of the toll classes
+    if (isset($body->toll_allow_type) && !in_array($body->toll_allow_type, array("", "domestic", "international", "local"), true)) {
+        return rest_invalid("toll_allow_type", "expected domestic, international, local or empty");
+    }
+
     // Get domain_uuid - use provided or global
     $route_domain_uuid = isset($body->domain_uuid) ? $body->domain_uuid : $domain_uuid;
 
@@ -142,7 +187,7 @@ function do_action($body) {
     $parameters["dialplan_name"] = $body->dialplan_name;
     $parameters["dialplan_number"] = isset($body->dialplan_number) ? $body->dialplan_number : null;
     $parameters["dialplan_context"] = $context;
-    $parameters["dialplan_continue"] = isset($body->dialplan_continue) ? $body->dialplan_continue : "false";
+    $parameters["dialplan_continue"] = $dialplan_continue;
     $parameters["dialplan_order"] = $dialplan_order;
     $parameters["dialplan_enabled"] = $dialplan_enabled;
     $parameters["dialplan_description"] = $dialplan_description;
@@ -210,7 +255,7 @@ function do_action($body) {
     }
 
     // Generate XML for the actual route dialplan
-    $dialplan_continue_2 = isset($body->dialplan_continue) ? $body->dialplan_continue : "false";
+    $dialplan_continue_2 = $dialplan_continue;
     $xml_2 = generate_dialplan_xml($dialplan_uuid_2, $body->dialplan_name, $dialplan_continue_2);
     update_dialplan_xml($dialplan_uuid_2, $xml_2);
 
@@ -414,8 +459,9 @@ function generate_dialplan_xml($dialplan_uuid, $dialplan_name, $dialplan_continu
         return null;
     }
 
-    // Build XML
-    $xml = '<extension name="' . htmlspecialchars($dialplan_name) . '" continue="' . $dialplan_continue . '" uuid="' . $dialplan_uuid . '">' . "\n";
+    // Build XML. Every value is escaped: continue="..." used to be written raw,
+    // and a quote there could add a whole <condition>/<action> (2026-12 incident).
+    $xml = '<extension name="' . rest_xml($dialplan_name) . '" continue="' . rest_xml($dialplan_continue) . '" uuid="' . rest_xml($dialplan_uuid) . '">' . "\n";
 
     $conditions = array();
     $actions = array();
@@ -445,8 +491,8 @@ function generate_dialplan_xml($dialplan_uuid, $dialplan_name, $dialplan_continu
             $cond = $group_conditions[$i];
             $is_last_condition = ($i == $condition_count - 1);
 
-            $field = $cond['dialplan_detail_type'];
-            $expression = htmlspecialchars($cond['dialplan_detail_data']);
+            $field = rest_xml($cond['dialplan_detail_type']);
+            $expression = rest_xml($cond['dialplan_detail_data']);
 
             if ($is_last_condition && count($group_actions) > 0) {
                 // Last condition contains the actions
@@ -454,8 +500,8 @@ function generate_dialplan_xml($dialplan_uuid, $dialplan_name, $dialplan_continu
 
                 // Add actions
                 foreach ($group_actions as $action) {
-                    $app = $action['dialplan_detail_type'];
-                    $data = htmlspecialchars($action['dialplan_detail_data']);
+                    $app = rest_xml($action['dialplan_detail_type']);
+                    $data = rest_xml($action['dialplan_detail_data']);
                     $inline = $action['dialplan_detail_inline'];
 
                     $action_xml = "\t\t" . '<action application="' . $app . '" data="' . $data . '"';

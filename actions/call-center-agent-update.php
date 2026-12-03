@@ -37,6 +37,26 @@ function do_action($body) {
         }
     }
 
+    // The uuid, the contact and the numbers below are also sent to mod_callcenter
+    // as "callcenter_config agent set <field> <uuid> <value>" ESL commands: a
+    // newline or quote there starts or alters a command, and the contact is a
+    // dial string the switch calls. Checked before anything is saved.
+    if (!rest_is_uuid($agent_uuid)) {
+        return rest_invalid('callCenterAgentUuid');
+    }
+    $agent_contact_in = isset($body->agentContact) ? $body->agentContact : (isset($body->agent_contact) ? $body->agent_contact : null);
+    if ($agent_contact_in !== null && !rest_is_dial_string($agent_contact_in)) {
+        return rest_invalid('agentContact', 'not a usable dial string');
+    }
+    foreach (array('agentMaxNoAnswer' => 'agent_max_no_answer', 'agentWrapUpTime' => 'agent_wrap_up_time',
+                   'agentRejectDelayTime' => 'agent_reject_delay_time', 'agentBusyDelayTime' => 'agent_busy_delay_time',
+                   'agentNoAnswerDelayTime' => 'agent_no_answer_delay_time', 'agentCallTimeout' => 'agent_call_timeout') as $camel => $snake) {
+        $v = isset($body->$camel) ? $body->$camel : (isset($body->$snake) ? $body->$snake : null);
+        if ($v !== null && !rest_is_uint($v)) {
+            return rest_invalid($camel, 'expected a whole number');
+        }
+    }
+
     // Build update query dynamically based on provided fields
     $update_fields = array();
     $parameters = array("agent_uuid" => $agent_uuid);

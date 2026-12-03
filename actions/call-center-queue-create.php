@@ -2,6 +2,57 @@
 
 $required_params = array("queueName", "queueExtension");
 
+/**
+ * The 400 reply for the first queue value that may not reach the dialplan XML,
+ * callcenter.conf or an ESL command, or null when all may. Data that runs or
+ * plays at call time may not call an API through ${...} (2026-12 incident:
+ * a dialplan ran inline Lua). $v maps snake_case field => value; a field that
+ * is not in $v (not sent) is not checked.
+ */
+if (!function_exists('cc_queue_input_error')) {
+function cc_queue_input_error($v) {
+    if (array_key_exists('queue_extension', $v) && !rest_is_extension($v['queue_extension'])) {
+        return rest_invalid("queueExtension");
+    }
+    // a mod_callcenter strategy name: ring-all, longest-idle-agent, ...
+    if (isset($v['queue_strategy']) && $v['queue_strategy'] !== ''
+        && preg_match('/\A[a-z0-9-]{1,32}\z/', (string) rest_str($v['queue_strategy'])) !== 1) {
+        return rest_invalid("queueStrategy");
+    }
+    // "app:data", run in the queue's dialplan when the caller leaves the queue
+    if (!empty($v['queue_timeout_action'])) {
+        $action = rest_str($v['queue_timeout_action']);
+        $parts = $action === null ? array(null) : explode(":", $action, 2);
+        $why = rest_dialplan_app_error($parts[0], isset($parts[1]) ? $parts[1] : '');
+        if ($why !== null) {
+            return rest_invalid("queueTimeoutAction", $why);
+        }
+    }
+    $data_fields = array('queue_greeting' => 'queueGreeting', 'queue_cid_prefix' => 'queueCidPrefix',
+        'queue_cc_exit_keys' => 'queueCcExitKeys', 'queue_moh_sound' => 'queueMohSound',
+        'queue_announce_sound' => 'queueAnnounceSound');
+    foreach ($data_fields as $field => $name) {
+        if (!empty($v[$field])) {
+            $why = rest_dialplan_data_error($v[$field]);
+            if ($why !== null) {
+                return rest_invalid($name, $why);
+            }
+        }
+    }
+    // mod_callcenter expands record-template when an agent answers. The GUI's
+    // default calls ${strftime(...)}: that one API is allowed, nothing else.
+    if (!empty($v['queue_record_template'])) {
+        $template = rest_str($v['queue_record_template']);
+        $why = $template === null ? "must be a string" : rest_dialplan_data_error(
+            preg_replace('/\$\{strftime\([%A-Za-z0-9 _:.\/-]*\)\}/', '', $template));
+        if ($why !== null) {
+            return rest_invalid("queueRecordTemplate", $why);
+        }
+    }
+    return null;
+}
+}
+
 function do_action($body) {
     global $domain_uuid;
 
@@ -33,6 +84,22 @@ function do_action($body) {
     $queue_time_base_score = isset($body->queueTimeBaseScore) ? $body->queueTimeBaseScore : (isset($body->queue_time_base_score) ? $body->queue_time_base_score : 'system');
     $queue_cc_exit_keys = isset($body->queueCcExitKeys) ? $body->queueCcExitKeys : (isset($body->queue_cc_exit_keys) ? $body->queue_cc_exit_keys : '');
 
+    // Checked before anything is written (see cc_queue_input_error).
+    $queue_input_error = cc_queue_input_error(array(
+        "queue_extension" => $queue_extension,
+        "queue_strategy" => $queue_strategy,
+        "queue_timeout_action" => $queue_timeout_action,
+        "queue_greeting" => $queue_greeting,
+        "queue_cid_prefix" => $queue_cid_prefix,
+        "queue_cc_exit_keys" => $queue_cc_exit_keys,
+        "queue_moh_sound" => $queue_moh_sound,
+        "queue_announce_sound" => $queue_announce_sound,
+        "queue_record_template" => $queue_record_template
+    ));
+    if ($queue_input_error !== null) {
+        return $queue_input_error;
+    }
+
     $database = new database;
 
     // Get domain name for context
@@ -42,6 +109,10 @@ function do_action($body) {
         return array("error" => "Domain not found");
     }
     $domain_name = $domain_result['domain_name'];
+    // It goes into the dialplan XML, a cache file name and ESL commands.
+    if (!rest_is_domain_name($domain_name)) {
+        return array("error" => "domain name of this domain is not usable");
+    }
     $queue_context = $domain_name;
 
     // Check if queue extension already exists
@@ -145,7 +216,8 @@ function do_action($body) {
 
 function create_queue_dialplan($database, $dialplan_uuid, $domain_uuid, $domain_name, $queue_name, $queue_extension, $queue_uuid, $queue_cid_prefix = '', $queue_greeting = '', $queue_cc_exit_keys = '', $queue_timeout_action = '') {
     // Build dialplan_xml exactly like FusionPBX GUI does
-    $xml = '<extension name="' . htmlspecialchars($queue_name) . '" continue="false" uuid="' . $dialplan_uuid . '">' . "\n";
+    // Every value is escaped; the ones that run or play were checked in do_action.
+    $xml = '<extension name="' . rest_xml($queue_name) . '" continue="false" uuid="' . rest_xml($dialplan_uuid) . '">' . "\n";
 
     // Group 1: CID prefix strip (caller_id_name contains #)
     $xml .= '	<condition field="${caller_id_name}" expression="^([^#]+#)(.*)$" break="never">' . "\n";
@@ -153,32 +225,33 @@ function create_queue_dialplan($database, $dialplan_uuid, $domain_uuid, $domain_
     $xml .= '	</condition>' . "\n";
 
     // Group 2: Main condition + actions
-    $xml .= '	<condition field="destination_number" expression="^' . $queue_extension . '$">' . "\n";
+    // preg_quote: an "extension" such as 1.* must not match every number
+    $xml .= '	<condition field="destination_number" expression="^' . rest_xml(preg_quote($queue_extension, '/')) . '$">' . "\n";
     $xml .= '		<action application="answer" data=""/>' . "\n";
     $xml .= '		<action application="set" data="hangup_after_bridge=true"/>' . "\n";
 
     if (!empty($queue_cid_prefix)) {
-        $xml .= '		<action application="set" data="effective_caller_id_name=' . htmlspecialchars($queue_cid_prefix) . '#${caller_id_name}"/>' . "\n";
+        $xml .= '		<action application="set" data="effective_caller_id_name=' . rest_xml($queue_cid_prefix) . '#${caller_id_name}"/>' . "\n";
     }
 
     if (!empty($queue_greeting)) {
         $xml .= '		<action application="sleep" data="1000"/>' . "\n";
-        $xml .= '		<action application="playback" data="' . htmlspecialchars($queue_greeting) . '"/>' . "\n";
+        $xml .= '		<action application="playback" data="' . rest_xml($queue_greeting) . '"/>' . "\n";
     }
 
     if (!empty($queue_cc_exit_keys)) {
-        $xml .= '		<action application="set" data="cc_exit_keys=' . htmlspecialchars($queue_cc_exit_keys) . '"/>' . "\n";
+        $xml .= '		<action application="set" data="cc_exit_keys=' . rest_xml($queue_cc_exit_keys) . '"/>' . "\n";
     }
 
     // mod_callcenter knows a FusionPBX queue as <EXTENSION>@<domain> (that is
     // what callcenter.conf is generated with, and what FusionPBX's own queue
     // page writes). The NAME here made every queue created through the API
     // unreachable: "test@domain" while the loaded queue was "100@domain".
-    $xml .= '		<action application="callcenter" data="' . $queue_extension . '@' . $domain_name . '"/>' . "\n";
+    $xml .= '		<action application="callcenter" data="' . rest_xml($queue_extension . '@' . $domain_name) . '"/>' . "\n";
 
     if (!empty($queue_timeout_action)) {
         $action_parts = explode(":", $queue_timeout_action, 2);
-        $xml .= '		<action application="' . htmlspecialchars($action_parts[0]) . '" data="' . htmlspecialchars($action_parts[1] ?? '') . '"/>' . "\n";
+        $xml .= '		<action application="' . rest_xml($action_parts[0]) . '" data="' . rest_xml($action_parts[1] ?? '') . '"/>' . "\n";
     }
 
     $xml .= '		<action application="hangup" data=""/>' . "\n";
@@ -231,7 +304,7 @@ function create_queue_dialplan($database, $dialplan_uuid, $domain_uuid, $domain_
         dialplan_detail_group, dialplan_detail_order)
         VALUES (:uuid, :domain_uuid, :dialplan_uuid, 'condition', 'destination_number', :pattern, '2', :ord)",
         array("uuid" => uuid(), "domain_uuid" => $domain_uuid, "dialplan_uuid" => $dialplan_uuid,
-              "pattern" => '^' . $queue_extension . '$', "ord" => $y * 10));
+              "pattern" => '^' . preg_quote($queue_extension, '/') . '$', "ord" => $y * 10));
     $y++;
 
     // Detail: answer (group 2)

@@ -20,8 +20,13 @@ function do_action($body) {
         return array("error" => "Destination is required");
     }
 
-    if (!preg_match("/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i", $call_uuid)) {
+    if (!rest_is_uuid($call_uuid)) {
         return array("error" => "Invalid call UUID format");
+    }
+    // The destination is dialled as user/<destination>@<domain> inside an
+    // originate command: an extension, nothing that adds arguments/variables.
+    if (!rest_is_extension($destination)) {
+        return rest_invalid('destination', 'expected an extension');
     }
 
     try {
@@ -31,6 +36,9 @@ function do_action($body) {
             $sql = "SELECT domain_name FROM v_domains WHERE domain_uuid = :domain_uuid";
             $result = $database->select($sql, array("domain_uuid" => $domain_uuid), "column");
             $domain_name = $result ? $result : "";
+            if ($domain_name !== "" && !rest_is_domain_name($domain_name)) {
+                return array("error" => "domain name of this domain is not usable", "code" => 500);
+            }
         }
 
         $event_socket_ip = isset($_SESSION["event_socket_ip_address"]) ? $_SESSION["event_socket_ip_address"] : "127.0.0.1";
@@ -49,7 +57,10 @@ function do_action($body) {
 
                 $cid_cmd = "uuid_getvar " . $call_uuid . " effective_caller_id_number";
                 $cid = trim(event_socket_request($fp, "api " . $cid_cmd));
-                if (empty($cid) || strpos($cid, "-ERR") !== false) {
+                // The caller's number comes from the call (an outside caller can
+                // put almost anything in it) and is pasted into the originate
+                // {..} block below: only digits and + get through.
+                if (empty($cid) || strpos($cid, "-ERR") !== false || !rest_is_caller_id_number($cid)) {
                     $cid = "Conference";
                 }
 

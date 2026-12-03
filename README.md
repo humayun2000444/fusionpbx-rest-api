@@ -29,6 +29,57 @@ $ curl -s --user "5bc14e83-fc4e-4578-99b8-c7151eb2ec54:jM2GQuYgQTkIGE6nJ2SP" -d 
 }
 ```
 
+# Security
+
+## Restricting which addresses may call the API
+
+`rest.php` can be limited to a list of caller IP addresses. Create the file
+`/etc/fusionpbx/rest_api_allowed_ips` on the FusionPBX server, one address per
+line:
+
+```
+# /etc/fusionpbx/rest_api_allowed_ips
+# provisioning backend
+192.0.2.10
+198.51.100.7         # trailing comments are fine
+2001:db8::10         # IPv6 works too
+```
+
+- When the file exists, only the listed addresses may call `rest.php`. Any other
+  caller gets HTTP 403 with `{"error": "forbidden"}`, and a line is written to the
+  PHP error log (`rest_api: rejecting request from <address>: not listed in ...`).
+- When the file does not exist, there is no restriction (the behaviour of earlier
+  versions), so installations that do not need the list are unaffected.
+- A file that exists but lists no address, or cannot be read by the PHP-FPM user,
+  blocks every caller (fail closed). Make it readable by `www-data`, e.g.
+  `chown root:www-data` and `chmod 640`.
+- Exact addresses only (no CIDR ranges). `#` starts a comment; blank lines are
+  ignored. An IPv4-mapped IPv6 address (`::ffff:192.0.2.1`) matches its IPv4 form.
+- The address checked is `REMOTE_ADDR` as PHP sees it. `X-Forwarded-For` is
+  ignored, because any client can send it. If a reverse proxy sits in front of
+  FusionPBX, list the proxy's address (or make the web server set `REMOTE_ADDR`
+  to the real client address).
+- The file is read on every request, so edits take effect immediately; no reload
+  is needed.
+
+## Input validation
+
+Values that reach a shell command, a FreeSWITCH event-socket command or dialplan
+XML are checked before use (`lib/input_validation.php`): extensions, domain
+names, contexts, SIP profile names, caller ID numbers (digits and `+`) and names
+(no quotes, braces or commas), phone numbers, ringback values, and the
+application and data of dialplan actions (applications that run code such as
+`system`, inline or path-based `lua`, `${api(...)}` expansions and variables such
+as `api_on_answer` are refused). A value that fails is answered with HTTP 400 and
+`{"error": "invalid <field>: <reason>"}` instead of being used. `action` and `app`
+must be plain names (lowercase letters, digits, `-` / `_`).
+
+`recording-create` stores audio only: `recording_filename` must be a `.wav`, `.mp3`
+or `.ogg` name made of letters, digits, `.`, `_` and `-` (after the existing
+clean-up of other characters to `_`), and the decoded `recording_base64` must start
+with the header of that format (`RIFF....WAVE`, an `ID3` tag or MPEG frame sync, or
+`OggS`). Anything else is answered with HTTP 400 and nothing is written.
+
 # Actions
 All actions are defined in the `actions/` directory of this repo. What follows is a best effort attempt to document them.
 

@@ -22,6 +22,29 @@ function do_action($body) {
     }
 
     $domain_name = $domain["domain_name"];
+    // The domain name becomes a directory name below.
+    if (!rest_is_domain_name($domain_name)) {
+        return array("error" => "Domain name is not usable as a recordings directory", "code" => 500);
+    }
+
+    // Only audio may be stored here. On 2026-12-02/03 this action was used with
+    // leaked API keys to store a Lua script as a "recording", which dialplans then
+    // ran on every call. The name must be a plain .wav/.mp3/.ogg file name (after
+    // the same basename() and character clean-up as before) and the decoded
+    // content must start with the header of that format. Both are checked before
+    // anything is written.
+    $recording_filename = basename((string) rest_str($body->recording_filename));
+    $recording_filename = preg_replace('/[^a-zA-Z0-9._-]/', '_', $recording_filename);
+    if (!preg_match('/\A[A-Za-z0-9][A-Za-z0-9._-]{0,150}\.(wav|mp3|ogg)\z/', $recording_filename, $ext_match)) {
+        return array("error" => "recording_filename must be a .wav, .mp3 or .ogg file name (letters, digits, . _ -)", "code" => 400);
+    }
+    $file_content = base64_decode((string) rest_str($body->recording_base64));
+    if ($file_content === false) {
+        return array("error" => "Invalid base64 content", "code" => 400);
+    }
+    if (!recording_content_matches($file_content, $ext_match[1])) {
+        return array("error" => "recording content is not a " . strtoupper($ext_match[1]) . " file", "code" => 400);
+    }
 
     // Generate new UUID for recording
     $recording_uuid = uuid();
@@ -38,10 +61,6 @@ function do_action($body) {
         }
     }
 
-    // Sanitize filename
-    $recording_filename = basename($body->recording_filename);
-    $recording_filename = preg_replace('/[^a-zA-Z0-9._-]/', '_', $recording_filename);
-
     // Full file path
     $file_path = $recording_dir . '/' . $recording_filename;
 
@@ -53,12 +72,7 @@ function do_action($body) {
         $file_path = $recording_dir . '/' . $recording_filename;
     }
 
-    // Decode and save the file
-    $file_content = base64_decode($body->recording_base64);
-    if ($file_content === false) {
-        return array("error" => "Invalid base64 content");
-    }
-
+    // Save the file (decoded and checked above)
     if (file_put_contents($file_path, $file_content) === false) {
         return array("error" => "Failed to save recording file to: " . $file_path);
     }
@@ -151,6 +165,27 @@ function do_action($body) {
         "file_size" => filesize($file_path),
         "file_size_formatted" => format_file_size(filesize($file_path))
     );
+}
+
+/**
+ * Whether $content starts with the header of audio format $ext:
+ *   wav: "RIFF" <4-byte size> "WAVE"
+ *   mp3: an ID3 tag, or an MPEG audio frame sync (0xFF, then the top 3 bits set)
+ *   ogg: "OggS"
+ */
+function recording_content_matches($content, $ext) {
+    switch ($ext) {
+        case 'wav':
+            return strlen($content) >= 12 && substr($content, 0, 4) === 'RIFF' && substr($content, 8, 4) === 'WAVE';
+        case 'mp3':
+            if (strncmp($content, 'ID3', 3) === 0) {
+                return true;
+            }
+            return strlen($content) >= 2 && ord($content[0]) === 0xFF && (ord($content[1]) & 0xE0) === 0xE0;
+        case 'ogg':
+            return strncmp($content, 'OggS', 4) === 0;
+    }
+    return false;
 }
 
 function format_file_size($bytes) {

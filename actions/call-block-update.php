@@ -2,6 +2,27 @@
 
 $required_params = array("callBlockUuid");
 
+if (!function_exists('call_block_action_error')) {
+    /**
+     * The block action is run by FusionPBX's call-block script when a blocked
+     * number calls (e.g. session:execute(app, data) / "transfer <data> XML ..."),
+     * so it is held to the same rule as any dialplan action: no system-type
+     * application, no inline or path-based lua, no ${api()} in the data
+     * (2026-12 incident). call_block_action may be "app" or "app:data".
+     */
+    function call_block_action_error($app, $data, $action) {
+        $why = rest_dialplan_app_error($app, $data);
+        if ($why !== null) {
+            return $why;
+        }
+        if ($action !== null && $action !== '') {
+            $parts = explode(':', (string) rest_str($action), 2);
+            return rest_dialplan_app_error($parts[0], isset($parts[1]) ? $parts[1] : '');
+        }
+        return null;
+    }
+}
+
 function do_action($body) {
     global $domain_uuid;
 
@@ -33,6 +54,23 @@ function do_action($body) {
             "success" => false,
             "error" => "Call block not found or access denied"
         );
+    }
+
+    // A new app, data or action is checked as the pair that will be stored
+    // (the other half from the existing row), before anything is written.
+    $new_app = isset($body->callBlockApp) ? $body->callBlockApp : (isset($body->call_block_app) ? $body->call_block_app : null);
+    $new_data = isset($body->callBlockData) ? $body->callBlockData : (isset($body->call_block_data) ? $body->call_block_data : null);
+    $new_action = isset($body->callBlockAction) ? $body->callBlockAction : (isset($body->call_block_action) ? $body->call_block_action : null);
+    if ($new_app !== null || $new_data !== null || $new_action !== null) {
+        $stored = $database->select("SELECT call_block_app, call_block_data FROM v_call_block
+                  WHERE call_block_uuid = :call_block_uuid", array("call_block_uuid" => $call_block_uuid), "row");
+        $block_error = call_block_action_error(
+            $new_app !== null ? $new_app : (isset($stored['call_block_app']) ? (string) $stored['call_block_app'] : 'reject'),
+            $new_data !== null ? $new_data : (isset($stored['call_block_data']) ? (string) $stored['call_block_data'] : ''),
+            $new_action);
+        if ($block_error !== null) {
+            return array("success" => false, "error" => "invalid call block action: " . $block_error, "code" => 400);
+        }
     }
 
     // Build update fields

@@ -73,6 +73,14 @@ function do_action($body) {
     }
     $broadcast_destination_type = isset($broadcast['broadcast_destination_type']) ? trim($broadcast['broadcast_destination_type']) : '';
 
+    // Stored values go into the originate command for every call, and the row may predate the checks in
+    // create/update or have been written straight to the database: refuse anything that could inject (2026-12 incident)
+    $invalid = broadcast_field_error(array("call_broadcast_uuid" => $call_broadcast_uuid, "domain_uuid" => $db_domain_uuid,
+        "domain_name" => $db_domain_name, "toll_allow" => $broadcast_toll_allow) + $broadcast);
+    if ($invalid !== null) {
+        return array("success" => false) + $invalid;
+    }
+
     // PLAYBACK destination - the answered party hears a recording instead of
     // being connected to a person. broadcast_destination_data then holds the
     // recording FILENAME rather than an extension, resolved against the domain's
@@ -297,7 +305,8 @@ function do_action($body) {
                 // Machine: plays long greeting (no quick silence)
                 // Parameters: silence_thresh silence_hits listen_hits timeout_ms
                 if ($broadcast_playback_file === '') {
-                    $channel_variables .= ":amd_destination=" . $broadcast_destination_data;
+                    // quoted: "<extension> XML <context>" holds spaces, which would split the originate arguments
+                    $channel_variables .= ":amd_destination='" . $broadcast_destination_data . "'";
                 }
                 $channel_variables .= ":execute_on_answer='wait_for_silence 200 25 3 4000'";
 
@@ -395,4 +404,55 @@ function broadcast_default_toll_allow($database) {
     );
     $value = !empty($row['default_setting_value']) ? trim($row['default_setting_value']) : '';
     return $value !== '' ? $value : 'domestic';
+}
+
+// Broadcast values end up in the originate command that places each call:
+// the destination as the extension to dial (for 'playback', a file name in a
+// variable), the rest as variables in a {^^:name='value':...} list.
+// FreeSWITCH's originate strips those single quotes BEFORE it splits the list
+// on ':', so the quoting does not protect a ':' - free text holding one could
+// add a variable such as execute_on_answer. Hence the ':' checks on top of
+// the shared validators (2026-12 incident). Defined in each call-broadcast
+// file that needs them: those files are loaded independently.
+if (!function_exists('broadcast_destination_ok')) {
+    /** A recording file name for a 'playback' broadcast, otherwise an extension, optionally "<extension> XML <context>". */
+    function broadcast_destination_ok($type, $data) {
+        if ($type === 'playback') return rest_is_quotable_text($data, 255) && strpos($data, ':') === false;
+        return preg_match('/\A(\S+)(?: +XML +(\S+))?\z/', (string) rest_str($data), $m) === 1
+            && rest_is_extension($m[1]) && (empty($m[2]) || rest_is_context($m[2]));
+    }
+}
+
+if (!function_exists('broadcast_field_error')) {
+    /**
+     * The 400 reply for the first value in $b that may not go into that command,
+     * or null. $b holds v_call_broadcasts columns, plus the domain_name /
+     * toll_allow a caller resolved for the command. Empty values are skipped:
+     * the callers use defaults for those.
+     */
+    function broadcast_field_error($b) {
+        $v = function ($k) use ($b) { return isset($b[$k]) && $b[$k] !== '' ? $b[$k] : null; };
+        $type = trim((string) rest_str($v('broadcast_destination_type')));
+        if (($x = $v('broadcast_caller_id_name')) !== null && !(rest_is_caller_id_name($x) && strpos($x, ':') === false)) {
+            return rest_invalid('broadcast_caller_id_name', 'printable text without quotes, brackets, commas or colons');
+        }
+        if (($x = $v('broadcast_caller_id_number')) !== null && !rest_is_caller_id_number_list($x)) {
+            return rest_invalid('broadcast_caller_id_number', 'comma-separated numbers, digits optionally led by +');
+        }
+        if (($x = $v('broadcast_destination_data')) !== null && !broadcast_destination_ok($type, $x)) {
+            return rest_invalid('broadcast_destination_data', $type === 'playback'
+                ? 'a recording file name without quotes, brackets or colons' : 'an extension, or "<extension> XML <context>"');
+        }
+        if (($x = $v('broadcast_accountcode')) !== null && !(rest_is_quotable_text($x, 255) && strpos($x, ':') === false)) {
+            return rest_invalid('broadcast_accountcode', 'printable text without quotes, brackets or colons');
+        }
+        foreach (array('broadcast_toll_allow', 'toll_allow') as $k) {
+            if (($x = $v($k)) !== null && !rest_is_toll_allow($x)) return rest_invalid($k, 'letters, digits, spaces and . _ : , - only');
+        }
+        foreach (array('call_broadcast_uuid', 'domain_uuid') as $k) {
+            if (($x = $v($k)) !== null && !rest_is_uuid($x)) return rest_invalid($k, 'not a UUID');
+        }
+        if (($x = $v('domain_name')) !== null && !rest_is_domain_name($x)) return rest_invalid('domain_name', 'not a domain name');
+        return null;
+    }
 }

@@ -2,6 +2,13 @@
 $required_params = array("domain_uuid", "name", "extension", "destinations", "strategy");
 
 function do_action($body) {
+    // The extension is written into the dialplan's destination_number expression:
+    // an extension (no quotes, braces or $), regex-quoted there below - an
+    // "extension" such as 1.* would otherwise take every call (2026-12 incident).
+    if (!rest_is_extension($body->extension)) {
+        return rest_invalid("extension", "expected an extension number");
+    }
+
     $sql = "SELECT domain_name FROM v_domains WHERE domain_uuid = :domain_uuid";
     $parameters['domain_uuid'] = $body->domain_uuid;
     $database = new database;
@@ -30,6 +37,14 @@ function do_action($body) {
     }
 
     foreach($requested_destinations as $destination) {
+        // The ring group Lua dials each number as (part of) a bridge dial string, a
+        // non-numeric one as is: an extension/number, or a dial string without
+        // ${api()} calls, quotes, braces, commas or | that add variables or legs.
+        $number = isset($destination->number) ? $destination->number : null;
+        if (!empty($number) && !rest_is_extension($number)
+            && (rest_dialplan_data_error($number) !== null || strpbrk((string) $number, ",|[]{}<>'\"") !== false)) {
+            return rest_invalid("destinations", "each number must be an extension or a plain dial string");
+        }
         $ring_group_destinations[] = array(
             "ring_group_uuid" => $ring_group_uuid,
             "ring_group_destination_uuid" => uuid(),
@@ -70,8 +85,9 @@ function do_action($body) {
         "ring_group_destinations" => $ring_group_destinations
     );
 
-    $dialplan_xml = "<extension name=\"".$body->name."\" continue=\"\" uuid=\"".$dialplan_uuid."\">\n";
-    $dialplan_xml .= "\t<condition field=\"destination_number\" expression=\"^".$body->extension."$\">\n";
+    // Escaped for XML; the extension also regex-quoted, so it only matches itself.
+    $dialplan_xml = "<extension name=\"".rest_xml($body->name)."\" continue=\"\" uuid=\"".$dialplan_uuid."\">\n";
+    $dialplan_xml .= "\t<condition field=\"destination_number\" expression=\"^".rest_xml(preg_quote((string) $body->extension, '/'))."$\">\n";
     $dialplan_xml .= "\t\t<action application=\"ring_ready\" data=\"\" />\n";
     $dialplan_xml .= "\t\t<action application=\"set\" data=\"ring_group_uuid=".$ring_group_uuid."\" />\n";
     $dialplan_xml .= "\t\t<action application=\"lua\" data=\"app.lua ring_groups\" />\n";
