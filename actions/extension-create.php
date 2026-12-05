@@ -1,4 +1,5 @@
 <?php
+require_once dirname(__DIR__) . '/lib/sip_password_policy.php';
 
 $required_params = array("extension");
 
@@ -51,8 +52,21 @@ function do_action($body) {
     }
 
     // Get optional parameters with defaults (matching FusionPBX defaults)
-    // Use FusionPBX's built-in generate_password function or our fallback
-    $password = isset($body->password) ? $body->password : generate_extension_password(12);
+    // Use FusionPBX's built-in generate_password function or our fallback.
+    // An empty password now means "generate one" (it used to create the extension
+    // with an empty password); a supplied password must meet the SIP password
+    // policy (lib/sip_password_policy.php). Nothing has been written yet here.
+    $password_given = isset($body->password) && $body->password !== '';
+    $password = $password_given ? $body->password : generate_extension_password(12);
+    if ($password_given) {
+        $pw_problem = sip_password_problem($password, $extension);
+        if ($pw_problem !== null) {
+            return array(
+                "success" => false,
+                "error" => $pw_problem
+            );
+        }
+    }
     $number_alias = isset($body->numberAlias) ? $body->numberAlias :
                    (isset($body->number_alias) ? $body->number_alias : null);
     $accountcode = isset($body->accountcode) ? $body->accountcode : $db_domain_name;

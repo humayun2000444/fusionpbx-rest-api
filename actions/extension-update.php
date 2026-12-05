@@ -1,4 +1,6 @@
 <?php
+require_once dirname(__DIR__) . '/lib/sip_password_policy.php';
+
 $required_params = array("extensionUuid");
 
 function do_action($body) {
@@ -28,6 +30,27 @@ function do_action($body) {
             "success" => false,
             "error" => "Extension not found"
         );
+    }
+
+    // SIP password policy (lib/sip_password_policy.php). Only a CHANGED password
+    // is checked: the portal may send the current password back along with an
+    // edit of other fields, and an older weak password must not block those
+    // edits. An empty password now means "no change" (it used to blank it).
+    if (property_exists($body, 'password')) {
+        if ($body->password === null || $body->password === '') {
+            unset($body->password);
+        } elseif ($body->password !== $extension['password']) {
+            $pw_problem = sip_password_problem(
+                $body->password,
+                isset($body->extension) ? $body->extension : $extension['extension']
+            );
+            if ($pw_problem !== null) {
+                return array(
+                    "success" => false,
+                    "error" => $pw_problem
+                );
+            }
+        }
     }
 
     // Build update query dynamically
