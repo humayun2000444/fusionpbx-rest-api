@@ -33,6 +33,12 @@ identical on BTCL and CCL .105 on 2026-12-07) with three marked insertions
    `originate_disposition=USER_BUSY` and go straight to the next member;
 3. the matching `end`.
 
+CCL .109 runs an older ring_groups script (md5 `489ce0f9`, 2025-03-16: it
+sends ring_ready, has no diversion header and no Enterprise timeout adjust);
+its Rollover section is identical to stock. `index-489ce0f9.lua` is that file
+with the same three insertions, so those differences stay as they are.
+`install.sh` picks the patched file that matches the live script's md5.
+
 Unchanged: Simultaneous, Sequence, Enterprise and Random; external numbers in
 a Rollover group (not checked); member order and timeouts. A skipped member
 uses up none of the group's Call Timeout. If every member is busy, the

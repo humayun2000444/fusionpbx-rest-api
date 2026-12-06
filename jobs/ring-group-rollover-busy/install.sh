@@ -1,9 +1,14 @@
 #!/bin/bash
 #
-# Install the ring group rollover busy-skip (index.lua in this folder).  See README.md.
+# Install the ring group rollover busy-skip.  See README.md.
 #
-# index.lua is stock FusionPBX app/ring_groups/index.lua (md5 f31c7ad1...) with
-# three marked insertions ([rollover-skip-busy]); nothing else differs.
+# One patched file per known live version, each = that version with the same
+# three marked insertions ([rollover-skip-busy]) and nothing else changed:
+#   index.lua           <- stock FusionPBX ring_groups, md5 f31c7ad1 (BTCL, CCL .105)
+#   index-489ce0f9.lua  <- older FusionPBX ring_groups, md5 489ce0f9 (CCL .109,
+#                          2025-03-16: ring_ready, no diversion header, no
+#                          enterprise timeout adjust -- all kept as they are)
+# The installer picks the file that matches the live script's md5.
 #
 #   install.sh            back up the live script, install ours
 #   install.sh --check    show what it would do, change nothing
@@ -15,7 +20,6 @@
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-NEW=$HERE/index.lua
 S=${SCRIPTS_DIR:-/usr/share/freeswitch/scripts}
 LIVE=$S/app/ring_groups/index.lua
 
@@ -29,26 +33,34 @@ for a in "$@"; do
 done
 
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 2; }
-[ -f "$NEW" ] || { echo "missing $NEW"; exit 2; }
 [ -f "$LIVE" ] || { echo "no ring group script at $LIVE (set SCRIPTS_DIR?)"; exit 2; }
 
 sum() { md5sum < "$1" | cut -d' ' -f1; }
 known() {
     case "$1" in
         f31c7ad193dcd2dd1b108cb554484b04) echo "stock FusionPBX ring_groups (BTCL, CCL .105; 2026-12-07)" ;;
+        489ce0f947f2ae6896efa3c5ea868224) echo "older FusionPBX ring_groups (CCL .109, 2025-03-16)" ;;
         *) return 1 ;;
     esac
 }
+patched_for() {
+    case "$1" in
+        f31c7ad193dcd2dd1b108cb554484b04) echo "$HERE/index.lua" ;;
+        489ce0f947f2ae6896efa3c5ea868224) echo "$HERE/index-489ce0f9.lua" ;;
+        *) echo "$HERE/index.lua" ;;   # --force on an unknown version: the stock-based one
+    esac
+}
 
-new_sum=$(sum "$NEW"); live_sum=$(sum "$LIVE")
+live_sum=$(sum "$LIVE")
+for f in "$HERE"/index.lua "$HERE"/index-*.lua; do
+    [ -f "$f" ] && [ "$(sum "$f")" = "$live_sum" ] && { echo "host:   $(hostname)"; echo "already installed ($(basename "$f")) -- nothing to do"; exit 0; }
+done
+NEW=$(patched_for "$live_sum")
+[ -f "$NEW" ] || { echo "missing $NEW"; exit 2; }
+new_sum=$(sum "$NEW")
 echo "host:   $(hostname)"
 echo "live:   $LIVE  md5 $live_sum  ($(known "$live_sum" || echo UNKNOWN))"
 echo "ours:   $NEW  md5 $new_sum"
-
-if [ "$live_sum" = "$new_sum" ]; then
-    echo "already installed -- nothing to do"
-    exit 0
-fi
 if ! known "$live_sum" >/dev/null && [ "$force" = 0 ]; then
     echo
     echo "The live script is a version this installer does not know, so someone has"
