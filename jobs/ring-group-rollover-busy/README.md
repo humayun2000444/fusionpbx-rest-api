@@ -1,0 +1,73 @@
+# Ring group Rollover: skip a member who is already on a call
+
+## The problem (pbx-manager.btcliptelephony.gov.bd, 2026-12-06)
+
+"Rollover: 1st extension busy, the next call rings the 1st extension again,
+then the 2nd." The client, and the portal's own description, expected a busy
+member to be skipped straight away.
+
+Stock FusionPBX `app/ring_groups/index.lua` Rollover bridges the members one at
+a time and moves on only when a member's phone **rejects** the call (486 Busy)
+or the member's timeout runs out. It never looks at whether the member is on a
+call. Most desk phones and softphones have **call waiting** on, so a member who
+is on a call accepts the second call (beep or ring) instead of answering busy.
+That member then rings for their whole member timeout before the next member is
+tried. Every Rollover group on every domain behaves this way.
+
+Members already skipped at once without this patch: phones with call waiting
+off, the BTCL web phone (Janus answers 486 when it is on a call), and
+unregistered extensions.
+
+## The change
+
+`index.lua` here is the stock script (md5 `f31c7ad193dcd2dd1b108cb554484b04`,
+identical on BTCL and CCL .105 on 2026-12-07) with three marked insertions
+(`[rollover-skip-busy]`), all inside the Rollover branch:
+
+1. a helper that asks FreeSWITCH's own channel table whether the member has an
+   **answered or held** channel (`presence_id` = `<user>@<domain>`), confirmed
+   live with `uuid_exists` (a row can outlive its channel). Ringing calls do
+   not count. This is the same check the busy announcement uses;
+2. before ringing a member that is a local extension: if they are on a call,
+   log `[ring group] rollover: <ext>@<domain> is on a call, skipped`, set
+   `originate_disposition=USER_BUSY` and go straight to the next member;
+3. the matching `end`.
+
+Unchanged: Simultaneous, Sequence, Enterprise and Random; external numbers in
+a Rollover group (not checked); member order and timeouts. A skipped member
+uses up none of the group's Call Timeout. If every member is busy, the
+caller goes to the group's timeout destination, as when every phone answers
+busy, and the call counts as a missed call.
+
+Switch it off without uninstalling: set the channel variable
+`ring_group_rollover_skip_busy=false`, as a domain variable for one tenant or
+a global variable for all. Rollover then behaves exactly like stock.
+
+## Install / check / undo (on each PBX, as root)
+
+mod_lua reads the script from disk on every call: nothing to reload, and calls
+in progress are not touched.
+
+```
+cd /tmp/rest_api-src/jobs/ring-group-rollover-busy   # git archive origin/master, extracted
+bash install.sh --check     # shows the live md5 and the diff; changes nothing
+bash install.sh             # backs up the live script, installs ours
+bash rollback.sh            # puts the newest backup back
+```
+
+The installer installs only over the known stock script. If the live file is
+anything else (a local edit), it stops and shows the diff; `--force` replaces
+it anyway, after backing it up.
+
+A FusionPBX upgrade that re-copies the switch scripts overwrites this file
+without warning. After an upgrade, run `install.sh` again.
+
+## Test
+
+1. Make a Rollover group with members A then B, and an outside number or
+   voicemail as the timeout destination.
+2. Put A on a call (call out from A and keep talking).
+3. Call the group: B rings at once; A's phone does not beep. The FreeSWITCH log
+   shows `[ring group] rollover: A@<domain> is on a call, skipped`.
+4. Hang up A's call and call the group again: A rings first, as before.
+5. Put A and B both on calls: the caller goes to the timeout destination.
