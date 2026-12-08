@@ -1,6 +1,12 @@
 <?php
 $required_params = array();
 
+if (!function_exists('ivr_int_or_null')) {
+    function ivr_int_or_null($value) {
+        return ($value === null || $value === '') ? null : intval($value);
+    }
+}
+
 function do_action($body) {
     global $domain_uuid;
 
@@ -19,6 +25,10 @@ function do_action($body) {
                 m.ivr_menu_greet_long,
                 m.ivr_menu_greet_short,
                 m.ivr_menu_timeout,
+                m.ivr_menu_max_timeouts,
+                m.ivr_menu_max_failures,
+                m.ivr_menu_digit_len,
+                m.ivr_menu_inter_digit_timeout,
                 m.ivr_menu_exit_app,
                 m.ivr_menu_exit_data,
                 m.ivr_menu_direct_dial,
@@ -110,6 +120,11 @@ function do_action($body) {
             "greet_long" => $menu['ivr_menu_greet_long'],
             "greet_short" => $menu['ivr_menu_greet_short'],
             "timeout" => intval($menu['ivr_menu_timeout']),
+            // same names ivr-create/ivr-update take; null when the column is empty
+            "max_timeouts" => ivr_int_or_null($menu['ivr_menu_max_timeouts']),
+            "max_failures" => ivr_int_or_null($menu['ivr_menu_max_failures']),
+            "digit_len" => ivr_int_or_null($menu['ivr_menu_digit_len']),
+            "inter_digit_timeout" => ivr_int_or_null($menu['ivr_menu_inter_digit_timeout']),
             "exit_app" => $menu['ivr_menu_exit_app'],
             "exit_data" => $menu['ivr_menu_exit_data'],
             "direct_dial" => $menu['ivr_menu_direct_dial'],
