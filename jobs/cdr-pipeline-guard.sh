@@ -18,6 +18,9 @@
 #       disagreeing on the shard count -> restart them all together
 #   3. failed/sql piling up         -> replay, but only if the dedupe guard exists
 #   4. spool backing up             -> warn (import is slower than arrival)
+#   5. an importer using no CPU while old files wait -> restart it
+#   5b. importers running but no row reaching v_xml_cdr while old files wait
+#       and the spool is not shrinking -> restart them all (once per 30 min)
 #   5. failed/xml, failed/size      -> warn, needs a human
 #   7. spool directory size         -> logged as dir_mb= (compact-spool-dir.sh)
 #
@@ -280,6 +283,7 @@ fi
 # files in another shard's slice.
 CPU_STATE=/var/run/cdr-pipeline-guard.cpu
 WEDGE_AGE_MIN=${WEDGE_AGE_MIN:-5}
+wedged_restarts=0
 waiting_old=""
 if [ "$spool" -gt 0 ]; then
     waiting_old=$(find "$D" -maxdepth 1 -type f -name '*.cdr.xml' -mmin +"$WEDGE_AGE_MIN" -print -quit 2>/dev/null)
@@ -311,11 +315,62 @@ reconnect patch is missing: see rest_api patches/xml_cdr-service-db-reconnect.pa
             if systemctl restart "$unit"; then
                 log "restarted $unit (wedged: 0 cpu with $spool files queued)"
                 rm -f "$cpu_state"
+                wedged_restarts=$((wedged_restarts + 1))
             else
                 log "FAILED to restart $unit"
             fi
         fi
     done
+fi
+
+# --- 5b. progress: importers that run but import nothing ----------------------
+# 2026-12-09 (BTCL): unattended-upgrades restarted PostgreSQL and the importers
+# in the same second. They read an empty switch/log setting and retried
+# opendir("/xml_cdr") ten times a second for 9 hours. That costs a little CPU,
+# so check 5 saw four busy importers, and 426,000 CDRs queued unimported.
+# (patches/xml_cdr-service-spool-dir-check.patch now makes that case exit.)
+#
+# CPU can be burnt for nothing; rows reaching v_xml_cdr cannot be faked.
+# pg_stat_user_tables keeps a running insert count per table, so reading it
+# costs nothing - no scan of the 17-million-row table. If old files are waiting,
+# that count has not moved since the last check and the spool has not shrunk,
+# nothing is importing: restart every importer together. At most once per
+# PROGRESS_RESTART_MIN; if it is still stuck after that, it needs a human.
+#
+# The count restarts from zero when PostgreSQL restarts, which simply reads as
+# "moved". A database that cannot be reached is logged, not restarted around:
+# the importers cannot import without it either.
+PROGRESS_STATE=/var/run/cdr-pipeline-guard.progress
+PROGRESS_RESTART_MIN=${PROGRESS_RESTART_MIN:-30}
+if [ "$MODE" = daemon ] && [ "$daemon_up" = active ] && [ -n "$waiting_old" ] && [ "$wedged_restarts" = 0 ]; then
+    inserts=$(timeout 20 runuser -u postgres -- psql -d fusionpbx -X -q -At \
+        -c "select n_tup_ins from pg_stat_user_tables where relname = 'v_xml_cdr'" 2>/dev/null | head -1)
+    if [[ $inserts =~ ^[0-9]+$ ]]; then
+        prev_inserts=""; prev_spool=""
+        if [ -r "$PROGRESS_STATE" ]; then read -r prev_inserts prev_spool < "$PROGRESS_STATE" || true; fi
+        echo "$inserts $spool" > "$PROGRESS_STATE"
+        if [ -n "$prev_inserts" ] && [ "$inserts" = "$prev_inserts" ] && [ "$spool" -ge "${prev_spool:-0}" ]; then
+            last_restart=$(stat -c %Y "$PROGRESS_STATE.restarted" 2>/dev/null || echo 0)
+            if [ $(( $(date +%s) - last_restart )) -ge $(( PROGRESS_RESTART_MIN * 60 )) ]; then
+                alert import-stalled \
+                    "No CDR row has reached v_xml_cdr since the last check while $spool files wait \
+(some older than $WEDGE_AGE_MIN min) and the spool is not shrinking. The importers are running but \
+importing nothing -- restarting $SERVICE and its shards."
+                systemctl stop "$SERVICE" 2>/dev/null
+                systemctl stop 'xml_cdr-shard@*' 2>/dev/null
+                systemctl start "$SERVICE" 2>/dev/null
+                touch "$PROGRESS_STATE.restarted"
+                log "restarted $SERVICE and its shards (import-stalled: v_xml_cdr inserts still $inserts, spool $spool)"
+            else
+                alert import-stalled-again \
+                    "Still no CDR row reaching v_xml_cdr with $spool files waiting, less than \
+$PROGRESS_RESTART_MIN min after restarting the importers. Not restarting again -- needs a human: \
+journalctl -u $SERVICE, and is the switch/log setting readable?"
+            fi
+        fi
+    else
+        log "progress check skipped: could not read the v_xml_cdr insert count"
+    fi
 fi
 
 # --- 6. buckets that need a human --------------------------------------------

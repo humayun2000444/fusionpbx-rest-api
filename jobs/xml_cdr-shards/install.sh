@@ -30,7 +30,8 @@ mkdir -p "$B" && chmod 700 "$B"
 #    passes. Each patch is skipped when the text it adds is already there.
 backed_up=0
 for p in 'another shard owns this file|xml_cdr-service-shard.patch' \
-         'carries on across passes|xml_cdr-service-sweep.patch'; do
+         'carries on across passes|xml_cdr-service-sweep.patch' \
+         'refuse to run without the spool directory|xml_cdr-service-spool-dir-check.patch'; do
     marker=${p%%|*}; PATCH=$PATCHES/${p#*|}
     if grep -q "$marker" "$FPBX/$SVC"; then
         echo "already applied: ${p#*|}"
