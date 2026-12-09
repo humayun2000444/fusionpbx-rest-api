@@ -99,6 +99,17 @@ done
 [ $fail = 0 ] || { echo "lint failed -- nothing changed"; exit 1; }
 echo "lint:    ok"
 
+# Tables rest_api cannot reach. fusionpbx is not a superuser any more (2026-12-09),
+# so a table a migration created as postgres is invisible to the API until it is
+# handed over. Report only; deploy/fix-table-owner.sh --apply fixes it.
+if command -v psql >/dev/null 2>&1 && id postgres >/dev/null 2>&1; then
+    orphans=$(runuser -u postgres -- psql -X -q -At -d fusionpbx -c "select string_agg(c.relname, ' ' order by c.relname) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind in ('r','v','p','m') and pg_get_userbyid(c.relowner) <> 'fusionpbx' and not exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype = 'e')" 2>/dev/null || true)
+    if [ -n "$orphans" ]; then
+        echo "WARNING: not owned by fusionpbx, so rest_api cannot use them: $orphans"
+        echo "         fix: sudo bash $SRC/deploy/fix-table-owner.sh --apply"
+    fi
+fi
+
 if [ $APPLY = 0 ]; then
     echo "plan only -- rerun with --apply to deploy"
     exit 0
