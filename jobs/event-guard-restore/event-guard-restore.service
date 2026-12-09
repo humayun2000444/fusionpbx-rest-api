@@ -1,0 +1,15 @@
+[Unit]
+Description=Keep Event Guard blocks across reboots (rest_api jobs/event-guard-restore)
+Wants=postgresql.service
+After=network-online.target postgresql.service netfilter-persistent.service event_guard.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/event-guard-restore.sh
+# at shutdown: snapshot the blocks so the next boot puts the same ones back
+ExecStop=/usr/local/sbin/event-guard-restore.sh --save
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

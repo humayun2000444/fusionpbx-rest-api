@@ -1,0 +1,3 @@
+# rest_api jobs/event-guard-restore: snapshot Event Guard's blocks, so a crash or
+# power cut (no clean shutdown) still restores the recent set at the next boot.
+*/15 * * * * root /usr/local/sbin/event-guard-restore.sh --save
