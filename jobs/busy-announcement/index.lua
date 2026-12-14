@@ -70,16 +70,52 @@
 --is the user on a call? FreeSWITCH's own channel table, answered or held only
 	local own_uuid = session:get_uuid();
 	local candidates = {};
-	local dbh = freeswitch.Dbh("sqlite://core");
+--The table lives wherever switch.conf puts it: core-db-dsn, else core-db-name
+--(BTCL: /dev/shm/core.db), else <db_dir>/core.db. Plain "sqlite://core" on
+--BTCL opened a file nothing had written since 2026-12-04, so nobody was ever
+--busy there (found by the ring group rollover live test, 2026-12-14).
+	local function core_dsn()
+		local dsn = "sqlite://core";
+		local f = io.open((freeswitch.getGlobalVariable("conf_dir") or "") .. "/autoload_configs/switch.conf.xml", "r");
+		if (f == nil) then return dsn; end
+		local xml = (f:read("*a") or ""):gsub("<!%-%-.-%-%->", "");
+		f:close();
+		local function param(name)
+			local v = xml:match('name="' .. name .. '"%s+value="([^"]*)"');
+			if (v == nil) then return nil; end
+			v = v:gsub("%$%${([%w_]+)}", function(g) return freeswitch.getGlobalVariable(g) or ""; end);
+			if (v == "") then return nil; end
+			return v;
+		end
+		local core_dsn_value = param("core%-db%-dsn");
+		local core_name = param("core%-db%-name");
+		if (core_dsn_value ~= nil) then return core_dsn_value; end
+		if (core_name ~= nil) then return "sqlite://" .. core_name; end
+		return dsn;
+	end
+	local dsn = core_dsn();
+	local dbh = freeswitch.Dbh(dsn);
 	if (not dbh:connected()) then
-		log("WARNING", "core db not reachable, the call goes through as usual");
+		log("WARNING", "core db " .. dsn .. " not reachable, the call goes through as usual");
 		return;
 	end
-	dbh:query("SELECT uuid FROM channels WHERE presence_id = '" .. user_id .. "@" .. domain_name .. "' "
-		.. "AND callstate IN ('ACTIVE', 'HELD') AND uuid <> '" .. own_uuid .. "'", function(row)
-		table.insert(candidates, row.uuid);
-	end);
+	local sql = "SELECT uuid FROM channels WHERE presence_id = '" .. user_id .. "@" .. domain_name .. "' "
+		.. "AND callstate IN ('ACTIVE', 'HELD') AND uuid <> '" .. own_uuid .. "'";
+--a busy box holds the table's write lock for a moment at a time; try again briefly
+	local ok = false;
+	for attempt = 1, 5 do
+		ok = dbh:query(sql, function(row)
+			table.insert(candidates, row.uuid);
+		end);
+		if (ok) then break; end
+		candidates = {};
+		freeswitch.msleep(20);
+	end
 	dbh:release();
+	if (not ok) then
+		log("WARNING", "core db busy, the call goes through as usual");
+		return;
+	end
 
 --a row can outlive its channel; only a live channel makes the user busy
 	local busy = false;

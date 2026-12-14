@@ -86,3 +86,15 @@ then pick it in the portal.
    `USER_BUSY` (or the voicemail), and the FreeSWITCH log a
    `[busy_announcement] ... is on a call; playing ...` line.
 4. Hang up the first call and call again: it rings normally.
+
+## Fix 2026-12-14: read the channel table FreeSWITCH actually writes
+
+The busy check opened `sqlite://core` (`<db_dir>/core.db`). BTCL sets
+`core-db-name=/dev/shm/core.db` in `switch.conf.xml`, so on BTCL the check
+read a file nothing had written since 2026-12-04 and never found anyone busy:
+the announcement could not play there. The script now takes `core-db-dsn`, then
+`core-db-name`, from `switch.conf.xml` (falling back to `sqlite://core`). It
+retries a locked read 5 x 20 ms; if it still can't read, the call goes through
+as usual. Same fix and finding as `jobs/ring-group-rollover-busy`. To upgrade,
+run `install.sh` again: it replaces its own earlier script.
+
