@@ -1110,6 +1110,36 @@ log = require "resources.functions.log".ring_group
 						--user in FreeSWITCH's own channel table, confirmed live.
 						--Off for a domain (or everywhere) with ring_group_rollover_skip_busy=false.
 						local rollover_skip_busy = (session:getVariable("ring_group_rollover_skip_busy") ~= "false");
+						--The channel table lives wherever switch.conf puts it: core-db-dsn, else
+						--core-db-name (BTCL: /dev/shm/core.db), else <db_dir>/core.db. Opening
+						--plain "sqlite://core" on BTCL read a file nothing had written since
+						--2026-12-04 -- no member was ever seen as busy (live test 2026-12-14).
+						local rollover_core_dsn_cached = nil;
+						local function rollover_core_dsn()
+							if (rollover_core_dsn_cached ~= nil) then return rollover_core_dsn_cached; end
+							local dsn = "sqlite://core";
+							local f = io.open((freeswitch.getGlobalVariable("conf_dir") or "") .. "/autoload_configs/switch.conf.xml", "r");
+							if (f ~= nil) then
+								local xml = (f:read("*a") or ""):gsub("<!%-%-.-%-%->", "");
+								f:close();
+								local function param(name)
+									local v = xml:match('name="' .. name .. '"%s+value="([^"]*)"');
+									if (v == nil) then return nil; end
+									v = v:gsub("%$%${([%w_]+)}", function(g) return freeswitch.getGlobalVariable(g) or ""; end);
+									if (v == "") then return nil; end
+									return v;
+								end
+								local core_dsn = param("core%-db%-dsn");
+								local core_name = param("core%-db%-name");
+								if (core_dsn ~= nil) then
+									dsn = core_dsn;
+								elseif (core_name ~= nil) then
+									dsn = "sqlite://" .. core_name;
+								end
+							end
+							rollover_core_dsn_cached = dsn;
+							return dsn;
+						end
 						local function rollover_member_on_call(number, domain)
 							local user_id = api:execute("user_data", number .. "@" .. domain .. " attr id") or "";
 							user_id = user_id:gsub("%s+$", "");
@@ -1118,17 +1148,29 @@ log = require "resources.functions.log".ring_group
 							if (not user_id:match("^[%w%._%-]+$") or not domain:match("^[%w%._%-]+$")) then
 								return false;
 							end
-							local core = freeswitch.Dbh("sqlite://core");
+							local core = freeswitch.Dbh(rollover_core_dsn());
 							if (not core:connected()) then
-								freeswitch.consoleLog("WARNING", "[ring group] rollover: core db not reachable, ringing " .. number .. " as usual\n");
+								freeswitch.consoleLog("WARNING", "[ring group] rollover: core db " .. rollover_core_dsn() .. " not reachable, ringing " .. number .. " as usual\n");
 								return false;
 							end
 							local candidates = {};
-							core:query("SELECT uuid FROM channels WHERE presence_id = '" .. user_id .. "@" .. domain .. "' "
-								.. "AND callstate IN ('ACTIVE', 'HELD')", function(row)
-								table.insert(candidates, row.uuid);
-							end);
+							local sql = "SELECT uuid FROM channels WHERE presence_id = '" .. user_id .. "@" .. domain .. "' "
+								.. "AND callstate IN ('ACTIVE', 'HELD')";
+							--a busy box holds the table's write lock for a moment at a time; try again briefly
+							local ok = false;
+							for attempt = 1, 5 do
+								ok = core:query(sql, function(row)
+									table.insert(candidates, row.uuid);
+								end);
+								if (ok) then break; end
+								candidates = {};
+								freeswitch.msleep(20);
+							end
 							core:release();
+							if (not ok) then
+								freeswitch.consoleLog("WARNING", "[ring group] rollover: core db busy, ringing " .. number .. " as usual\n");
+								return false;
+							end
 							--a row can outlive its channel; only a live channel makes the member busy
 							for _, channel_uuid in ipairs(candidates) do
 								if (api:execute("uuid_exists", channel_uuid) == "true") then

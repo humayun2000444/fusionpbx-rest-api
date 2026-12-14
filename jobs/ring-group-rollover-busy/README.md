@@ -39,6 +39,28 @@ its Rollover section is identical to stock. `index-489ce0f9.lua` is that file
 with the same three insertions, so those differences stay as they are.
 `install.sh` picks the patched file that matches the live script's md5.
 
+### Where the channel table is (fixed 2026-12-14)
+
+FreeSWITCH keeps its channel table where `switch.conf.xml` says:
+`core-db-dsn` if set, else `core-db-name`, else `<db_dir>/core.db`. **BTCL sets
+`core-db-name=/dev/shm/core.db`.** The first version of this patch (2026-12-07,
+md5 `70f5ecd5` / `e756c552`) always opened `sqlite://core`, i.e.
+`/var/lib/freeswitch/db/core.db`, which on BTCL nothing had written since
+2026-12-04 (0 channels in it, against ~900 live). So no member was ever seen
+as busy. pbx-manager live test 2026-12-14 14:27: 439 was on an answered call
+and still rang for 11 s.
+
+The helper now reads `switch.conf.xml` once per call and opens the same
+database FreeSWITCH writes to. If the table is momentarily locked (BTCL writes
+to it constantly), it retries five times, 20 ms apart. If it still can't read
+it, it logs `core db busy` and rings the member as usual, as stock would.
+Verified read-only inside BTCL FreeSWITCH: DSN `sqlite:///dev/shm/core.db`,
+extensions on answered calls report busy and idle ones don't.
+
+`install.sh` upgrades a v1 install in place (it knows both v1 md5s). After that
+upgrade, `rollback.sh` with no argument puts **v1** back. To return to stock,
+pass the 2026-12-07 backup directory.
+
 Unchanged: Simultaneous, Sequence, Enterprise and Random; external numbers in
 a Rollover group (not checked); member order and timeouts. A skipped member
 uses up none of the group's Call Timeout. If every member is busy, the
@@ -61,7 +83,7 @@ bash install.sh             # backs up the live script, installs ours
 bash rollback.sh            # puts the newest backup back
 ```
 
-The installer installs only over the known stock script. If the live file is
+The installer installs only over a known script (stock, or v1 of this patch). If the live file is
 anything else (a local edit), it stops and shows the diff; `--force` replaces
 it anyway, after backing it up.
 

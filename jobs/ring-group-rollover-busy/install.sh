@@ -10,6 +10,11 @@
 #                          enterprise timeout adjust -- all kept as they are)
 # The installer picks the file that matches the live script's md5.
 #
+# It also upgrades the first version of this patch (installed 2026-12-07:
+# md5 70f5ecd5 on BTCL/CCL .105, e756c552 on CCL .109). That version opened
+# "sqlite://core", but BTCL keeps FreeSWITCH's channel table in /dev/shm/core.db
+# (switch.conf core-db-name), so it read a dead file and never skipped anyone.
+#
 #   install.sh            back up the live script, install ours
 #   install.sh --check    show what it would do, change nothing
 #   install.sh --force    also replace a version this script does not know
@@ -40,6 +45,8 @@ known() {
     case "$1" in
         f31c7ad193dcd2dd1b108cb554484b04) echo "stock FusionPBX ring_groups (BTCL, CCL .105; 2026-12-07)" ;;
         489ce0f947f2ae6896efa3c5ea868224) echo "older FusionPBX ring_groups (CCL .109, 2025-03-16)" ;;
+        70f5ecd573c28b16eaa9819aebc80555) echo "busy-skip v1 on stock (2026-12-07; reads the wrong core db where core-db-name is set)" ;;
+        e756c55271081fd069815d5451566146) echo "busy-skip v1 on 489ce0f9 (2026-12-07; reads the wrong core db where core-db-name is set)" ;;
         *) return 1 ;;
     esac
 }
@@ -47,6 +54,8 @@ patched_for() {
     case "$1" in
         f31c7ad193dcd2dd1b108cb554484b04) echo "$HERE/index.lua" ;;
         489ce0f947f2ae6896efa3c5ea868224) echo "$HERE/index-489ce0f9.lua" ;;
+        70f5ecd573c28b16eaa9819aebc80555) echo "$HERE/index.lua" ;;
+        e756c55271081fd069815d5451566146) echo "$HERE/index-489ce0f9.lua" ;;
         *) echo "$HERE/index.lua" ;;   # --force on an unknown version: the stock-based one
     esac
 }
