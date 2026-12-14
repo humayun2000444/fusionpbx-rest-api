@@ -14,6 +14,9 @@
 # md5 70f5ecd5 on BTCL/CCL .105, e756c552 on CCL .109). That version opened
 # "sqlite://core", but BTCL keeps FreeSWITCH's channel table in /dev/shm/core.db
 # (switch.conf core-db-name), so it read a dead file and never skipped anyone.
+# And v2 (2026-12-14: md5 6e288d1d / 95f65861, the core-db fix). v3 adds the
+# outside-member caller ID: an outside caller ringing an outside member presents
+# the called DID instead of the caller's own number (INVALID_DID at the SBC).
 #
 #   install.sh            back up the live script, install ours
 #   install.sh --check    show what it would do, change nothing
@@ -47,6 +50,8 @@ known() {
         489ce0f947f2ae6896efa3c5ea868224) echo "older FusionPBX ring_groups (CCL .109, 2025-03-16)" ;;
         70f5ecd573c28b16eaa9819aebc80555) echo "busy-skip v1 on stock (2026-12-07; reads the wrong core db where core-db-name is set)" ;;
         e756c55271081fd069815d5451566146) echo "busy-skip v1 on 489ce0f9 (2026-12-07; reads the wrong core db where core-db-name is set)" ;;
+        6e288d1d79417bb46592ecc9f9222571) echo "busy-skip v2 on stock (2026-12-14; no outside-member caller ID)" ;;
+        95f65861534de14607b423b34f48ee9f) echo "busy-skip v2 on 489ce0f9 (2026-12-14; no outside-member caller ID)" ;;
         *) return 1 ;;
     esac
 }
@@ -56,6 +61,8 @@ patched_for() {
         489ce0f947f2ae6896efa3c5ea868224) echo "$HERE/index-489ce0f9.lua" ;;
         70f5ecd573c28b16eaa9819aebc80555) echo "$HERE/index.lua" ;;
         e756c55271081fd069815d5451566146) echo "$HERE/index-489ce0f9.lua" ;;
+        6e288d1d79417bb46592ecc9f9222571) echo "$HERE/index.lua" ;;
+        95f65861534de14607b423b34f48ee9f) echo "$HERE/index-489ce0f9.lua" ;;
         *) echo "$HERE/index.lua" ;;   # --force on an unknown version: the stock-based one
     esac
 }

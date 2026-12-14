@@ -19,7 +19,7 @@
  * caller into it on purpose. So every such forward was rejected, on every
  * domain (found 2026-10-26, DID 09695123456 -> ext 95 -> 01912096921).
  *
- * Three dialplans, all plain sets with no lookup until a call actually goes out:
+ * Four dialplans, all plain sets with no lookup until a call actually goes out:
  *
  *   forward-caller-id-did       public, order 15: records the DID an inbound
  *                               route matched (destination_number, 8+ digits)
@@ -31,6 +31,16 @@
  *                               DID, ${caller_destination} (8+ digits), or that
  *                               extension's outbound caller ID; the name is the
  *                               extension's outbound caller ID name if it has one
+ *   forward-caller-id-direct    global, order 45: an outside call sent straight
+ *                               to an outside number without reaching an
+ *                               extension (inbound route, IVR option, time
+ *                               condition) presents the recorded DID. Added
+ *                               2026-12-15: CCL pbx.cosmocom.net 09646000003 ->
+ *                               01670934217 went out as the caller (01761625306)
+ *                               and the softswitch answered INVALID_DID. Only the
+ *                               recorded DID, not ${caller_destination}: on CCL
+ *                               the global caller-details can fill that with the
+ *                               number being dialled, i.e. the forward target.
  *
  * The DID is what the inbound route matched, i.e. the number the partner owns,
  * so it passes the strict-DID check and needs no per-extension setup. BTCL's
@@ -69,6 +79,7 @@ require_once $fusionpbx_root . '/resources/require.php';
 const FCID_DID = 'dc5e9464-5161-4eb7-bdf8-1e2869ba7832';
 const FCID_REMEMBER = '4de5339b-68a7-44f5-a705-f3bb6f94388a';
 const FCID_OUTBOUND = '49404c6f-4fac-47db-a860-b9639b0ebab3';
+const FCID_DIRECT = '7c2f9e41-3b8d-4a6e-9f15-d0a4c8e2b973';
 
 function fcid_detail($uuid, $group, $order, $tag, $type, $data, $break = null, $inline = null) {
     return array(
@@ -144,6 +155,23 @@ function fcid_dialplans() {
                 fcid_detail('143cde73-9807-4679-a947-c47188b430eb', 3, 70, 'action', 'set', 'outbound_caller_id_name=$1', null, 'true'),
             ),
         ),
+        array(
+            'dialplan_uuid' => FCID_DIRECT,
+            'app_uuid' => 'e6a1d3b8-5f27-4c90-8b4e-2d9f7a1c6e05',
+            'dialplan_context' => 'global',
+            'dialplan_order' => 45,
+            'dialplan_name' => 'forward-caller-id-direct',
+            'dialplan_description' => 'An outside call sent straight to an outside number (inbound route, IVR option, time condition) presents the DID that was called; RouteSphere rejects any caller that is not an owned DID (rest_api jobs/forward-caller-id.php).',
+            'dialplan_details' => array(
+                fcid_detail('5d8e2a17-c4f9-4b63-a0e1-7f3b9c2d4a86', 0, 5, 'condition', '${user_exists}', '^false$'),
+                fcid_detail('a9c4e7f2-1b3d-4e58-9a6c-0d2f8b5e7c19', 0, 10, 'condition', '${call_direction}', '^inbound$'),
+                // not via an extension: forward-caller-id-outbound handles those
+                fcid_detail('3f6b1d9e-8a2c-4c75-b4e0-9e1a7d3c5f28', 0, 15, 'condition', '${forward_caller_id_extension}', '^$'),
+                fcid_detail('c1e8f4a2-6d9b-4f37-8e5a-2b7c0d9f3e64', 0, 20, 'condition', '${forward_caller_id_did}', '^(\+?\d{8,})$'),
+                fcid_detail('8b2d5f9c-3e7a-4d16-a9f8-4c1e6b0a2d75', 0, 25, 'action', 'set', 'outbound_caller_id_number=$1', null, 'true'),
+                fcid_detail('f4a7c1e9-2b6d-4a83-9c5e-7d0b3f8e1a26', 0, 30, 'action', 'set', 'outbound_caller_id_name=$1', null, 'true'),
+            ),
+        ),
     );
 
     foreach ($dialplans as &$dialplan) {
@@ -171,13 +199,13 @@ function fcid_dialplans() {
 }
 
 function fcid_uuids() {
-    return array('did' => FCID_DID, 'remember' => FCID_REMEMBER, 'outbound' => FCID_OUTBOUND);
+    return array('did' => FCID_DID, 'remember' => FCID_REMEMBER, 'outbound' => FCID_OUTBOUND, 'direct' => FCID_DIRECT);
 }
 
 function fcid_rows($database) {
     $sql = "select d.dialplan_uuid, d.dialplan_name, d.domain_uuid, d.dialplan_context, d.dialplan_order, d.dialplan_enabled, d.dialplan_xml, ";
     $sql .= "(select count(*) from v_dialplan_details s where s.dialplan_uuid = d.dialplan_uuid) as details ";
-    $sql .= "from v_dialplans d where d.dialplan_uuid in (:did, :remember, :outbound) order by d.dialplan_name";
+    $sql .= "from v_dialplans d where d.dialplan_uuid in (:did, :remember, :outbound, :direct) order by d.dialplan_name";
     return $database->select($sql, fcid_uuids(), 'all') ?: array();
 }
 
@@ -223,8 +251,8 @@ function fcid_status($database) {
 }
 
 function fcid_delete($database) {
-    $database->execute("delete from v_dialplan_details where dialplan_uuid in (:did, :remember, :outbound)", fcid_uuids());
-    $database->execute("delete from v_dialplans where dialplan_uuid in (:did, :remember, :outbound)", fcid_uuids());
+    $database->execute("delete from v_dialplan_details where dialplan_uuid in (:did, :remember, :outbound, :direct)", fcid_uuids());
+    $database->execute("delete from v_dialplans where dialplan_uuid in (:did, :remember, :outbound, :direct)", fcid_uuids());
 }
 
 function fcid_apply($database) {
@@ -255,8 +283,9 @@ function fcid_apply($database) {
         FCID_DID => array('public', 2, array('forward_caller_id_did=$1')),
         FCID_REMEMBER => array('global', 3, array('forward_caller_id_extension=')),
         FCID_OUTBOUND => array('global', 14, array('${forward_caller_id_did}', '${caller_destination}', '${forward_caller_id_extension}')),
+        FCID_DIRECT => array('global', 6, array('${forward_caller_id_did}', '${forward_caller_id_extension}', 'outbound_caller_id_number=$1')),
     );
-    $ok = count($rows) == 3;
+    $ok = count($rows) == 4;
     foreach ($rows as $row) {
         list($context, $details, $markers) = $expected[$row['dialplan_uuid']];
         $ok = $ok && $row['domain_uuid'] === null && $row['dialplan_context'] === $context

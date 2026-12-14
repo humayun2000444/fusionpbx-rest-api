@@ -99,3 +99,20 @@ without warning. After an upgrade, run `install.sh` again.
    shows `[ring group] rollover: A@<domain> is on a call, skipped`.
 4. Hang up A's call and call the group again: A rings first, as before.
 5. Put A and B both on calls: the caller goes to the timeout destination.
+
+## Outside members: caller ID (v3, 2026-12-15)
+
+A ring group member that is an outside number is dialled as its own
+`loopback/<number>` leg. Stock sets that leg's caller ID only for an internal
+caller (their outbound caller ID) or when the group has its own caller ID. An
+**outside** caller ringing an outside member therefore went out as the outside
+caller's own number, and the SBC refused it: RouteSphere's strict-DID check
+(`INVALID_DID`), the same failure `jobs/forward-caller-id.php` fixes for
+forwards.
+
+v3 (marked `[forward-caller-id]`) presents the DID that was called:
+`${forward_caller_id_did}` (set by the public `forward-caller-id-did` rule),
+else `${caller_destination}` when it is 8+ digits (BTCL). The group's own
+caller ID and an internal caller's outbound caller ID still win, as before.
+`install.sh` upgrades v1 and v2 in place.
+

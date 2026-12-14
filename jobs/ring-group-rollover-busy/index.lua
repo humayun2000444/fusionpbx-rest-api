@@ -1025,6 +1025,25 @@ log = require "resources.functions.log".ring_group
 									caller_id = caller_id .. ",origination_caller_id_number="..ring_group_caller_id_number..",";
 								end
 
+							--[forward-caller-id] (fusionpbx-rest-api jobs/ring-group-rollover-busy)
+							--An outside caller ringing an outside member: stock sets no caller ID
+							--here, so the leg went out as the outside caller's own number and the
+							--SBC refused it (RouteSphere strict DID: INVALID_DID). Present the DID
+							--that was called instead, as jobs/forward-caller-id.php does for
+							--forwards and jobs/follow-me-caller-id for follow me. The group's own
+							--caller ID, and an internal caller's outbound caller ID, still win.
+								if (caller_id == '') then
+									local did = session:getVariable("forward_caller_id_did") or "";
+									if (not did:match("^%+?%d%d%d%d%d%d%d%d+$")) then
+										--BTCL's public caller-details puts the DID here; on CCL it can
+										--hold the extension, which the length check rejects
+										did = session:getVariable("caller_destination") or "";
+									end
+									if (did:match("^%+?%d%d%d%d%d%d%d%d+$")) then
+										caller_id = "origination_caller_id_name='"..did.."',origination_caller_id_number='"..did.."'";
+									end
+								end
+
 							--set the diversion header
 								local diversion_enabled = settings:get('ring_group', 'diversion_enabled', 'boolean') or 'false';
 								if (diversion_enabled == 'true' and original_caller_id_number ~= nil) then
