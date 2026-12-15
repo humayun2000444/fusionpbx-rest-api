@@ -3,7 +3,12 @@
 # Undo install.sh: remove the global dialplan "busy_announcement" first (so no
 # call runs the script any more), then the script. Extension Settings named
 # busy_announcement are left as they are; without the dialplan they do nothing.
-# The default message in sounds/custom is left too (nothing plays it).
+# The default message in sounds/custom is left too (nothing plays it), and so
+# is the Default Setting busy_announcement/outside_callers (php setting.php
+# remove deletes it).
+#
+# To go back to the previous script only (keep the feature), copy index.lua
+# from the backup install.sh made (/var/backups/fusionpbx-patches/<time>-busy-announcement/).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)

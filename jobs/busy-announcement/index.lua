@@ -4,6 +4,9 @@
 --	("the person you are calling is on another call, please try again later")
 --	instead of a busy tone or a second ringing call, then goes to the
 --	extension's voicemail when it has one, or is hung up with USER_BUSY.
+--	The message plays before answer (early media), so the call is answered
+--	only by the voicemail; outside callers per the Default Setting
+--	busy_announcement / outside_callers (early, or answer = the default).
 --
 --	Runs from the global dialplan "busy_announcement" (order 885, just before
 --	local_extension), which calls it only for extensions whose Extension
@@ -152,22 +155,41 @@
 		file = "ivr/ivr-user_busy.wav";
 	end
 
-	log("NOTICE", destination .. "@" .. domain_name .. " is on a call; playing " .. file);
-	session:setVariable("busy_announcement_played", "true");
-
---answered, not early media: sbc1 ignores early media from the PBX on calls
---from the carriers (ignore_early_media) and would play its own ringback
-	if (not session:answered()) then
-		session:answer();
-	end
-	session:sleep(500);
-	if (session:ready()) then
-		session:streamFile(file);
-	end
-	if (not session:ready()) then return; end
-
---then the extension's voicemail, if it has one
+--Before answer (early media) by default: the caller is not billed for the
+--message, and an extension without voicemail rejects the call with USER_BUSY,
+--so it is never answered. With voicemail, the call is answered only when the
+--voicemail picks up. (Until 2026-12-15 every call was answered first: the CCL
+--client saw callers billed for the message even with voicemail off.)
+--
+--Callers from outside (call_direction inbound) depend on the SBC in front of
+--the PBX passing early media through. Default Setting (or Domain Setting)
+--busy_announcement / outside_callers:
+--    early    before answer, as above. CCL: the carriers reach the PBX directly.
+--    answer   (default when not set) answered first, then the message. BTCL:
+--             sbc1 drops the PBX's early media (ignore_early_media in its PBX
+--             context since 2026-10-27) and plays its own ringback instead, so
+--             a message before answer would never reach the caller.
+	local outside = (var("call_direction") == "inbound");
 	local db = Database.new('system');
+	local outside_mode = "answer";
+	if (outside and not session:answered()) then
+		local value = db:first_value("SELECT value FROM ("
+			.. "SELECT s.domain_setting_value AS value, 1 AS pri FROM v_domain_settings s "
+			.. "JOIN v_domains d ON d.domain_uuid = s.domain_uuid "
+			.. "WHERE d.domain_name = :domain_name AND s.domain_setting_category = 'busy_announcement' "
+			.. "AND s.domain_setting_subcategory = 'outside_callers' AND s.domain_setting_enabled = 'true' "
+			.. "UNION ALL "
+			.. "SELECT default_setting_value AS value, 2 AS pri FROM v_default_settings "
+			.. "WHERE default_setting_category = 'busy_announcement' AND default_setting_subcategory = 'outside_callers' "
+			.. "AND default_setting_enabled = 'true') x ORDER BY pri LIMIT 1",
+			{domain_name = domain_name});
+		if (value ~= nil and value:lower():match("^%s*early%s*$")) then
+			outside_mode = "early";
+		end
+	end
+
+--the extension's voicemail, if it has one (looked up now, so no database
+--handle is held while the message plays)
 	local vm_id = db:first_value("SELECT v.voicemail_id FROM v_voicemails v "
 		.. "JOIN v_extensions e ON e.domain_uuid = v.domain_uuid "
 		.. "AND v.voicemail_id = COALESCE(NULLIF(e.number_alias, ''), e.extension) "
@@ -177,6 +199,25 @@
 		.. "AND v.voicemail_enabled = 'true' LIMIT 1",
 		{domain_name = domain_name, destination = destination});
 	db:release();
+
+	local how;
+	if (session:answered()) then
+		how = "call already answered";
+	elseif (outside and outside_mode ~= "early") then
+		session:answer();
+		how = "outside caller, answered (outside_callers=answer)";
+	else
+		session:preAnswer();
+		how = "before answer";
+	end
+	log("NOTICE", destination .. "@" .. domain_name .. " is on a call; playing " .. file .. " (" .. how .. ")");
+	session:setVariable("busy_announcement_played", "true");
+
+	session:sleep(500);
+	if (session:ready()) then
+		session:streamFile(file);
+	end
+	if (not session:ready()) then return; end
 
 	if (vm_id ~= nil and vm_id ~= "") then
 		log("NOTICE", "to voicemail " .. vm_id .. "@" .. domain_name);

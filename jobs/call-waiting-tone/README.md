@@ -90,7 +90,7 @@ IVR) gets the tone whatever the setting: nothing more is billed.
 - **Extensions with `limit_max` = 1**: `local_extension` rejects their second
   call as USER_BUSY, so the script leaves them alone (22 on BTCL, 25 on CCL on
   2026-12-15; most have 2).
-- **Extensions with the busy announcement** on: it answers busy callers itself
+- **Extensions with the busy announcement** on: it handles busy callers itself
   (order 885), so this script skips them.
 
 ## Install / check / undo (on each PBX, as root)

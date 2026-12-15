@@ -4,10 +4,17 @@
 #   1. index.lua  -> <scripts>/app/busy_announcement/index.lua
 #   2. busy-announcement.wav, if it is in this folder -> <sounds>/custom/busy-announcement.wav
 #   3. the global dialplan "busy_announcement" (dialplan.php apply)
+#   4. with --outside: the Default Setting busy_announcement/outside_callers (setting.php)
 #
-#   install.sh            do it
-#   install.sh --check    show what it would do, change nothing
-#   install.sh --force    also replace a script this installer did not write (backed up first)
+#   install.sh                  do it
+#   install.sh --check          show what it would do, change nothing
+#   install.sh --force          also replace a script this installer did not write (backed up first)
+#   install.sh --outside early  callers from outside also hear the message before answer
+#                               (CCL: the carriers reach the PBX directly). Not on BTCL:
+#                               sbc1 drops the PBX's early media.
+#   install.sh --outside answer callers from outside are answered first (the default when
+#                               the setting is absent; BTCL)
+#   Without --outside the setting is left as it is.
 #
 # Nothing changes for any call until an extension gets the Extension Setting
 # busy_announcement. mod_lua reads the script from disk on every call, so
@@ -23,14 +30,19 @@ LIVE_LUA=$S/app/busy_announcement/index.lua
 NEW_WAV=$HERE/busy-announcement.wav
 LIVE_WAV=$SOUNDS/custom/busy-announcement.wav
 
-check=0; force=0
-for a in "$@"; do
-    case "$a" in
+check=0; force=0; outside=
+usage() { echo "usage: $0 [--check] [--force] [--outside early|answer]"; exit 2; }
+while [ $# -gt 0 ]; do
+    case "$1" in
         --check) check=1 ;;
         --force) force=1 ;;
-        *) echo "usage: $0 [--check] [--force]"; exit 2 ;;
+        --outside) shift; outside=${1:-} ;;
+        --outside=*) outside=${1#--outside=} ;;
+        *) usage ;;
     esac
+    shift
 done
+case "$outside" in ""|early|answer) ;; *) usage ;; esac
 
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 2; }
 [ -f "$NEW_LUA" ] || { echo "missing $NEW_LUA"; exit 2; }
@@ -70,6 +82,9 @@ fi
 if [ "$check" = 1 ]; then
     echo; echo "--check: dialplan:"
     FUSIONPBX_ROOT=${FUSIONPBX_ROOT:-} "$PHP" "$HERE/dialplan.php" plan
+    echo; echo "--check: callers from outside (now):"
+    FUSIONPBX_ROOT=${FUSIONPBX_ROOT:-} "$PHP" "$HERE/setting.php" show
+    [ -n "$outside" ] && echo "  --outside $outside would set it to $outside"
     exit 0
 fi
 
@@ -108,7 +123,15 @@ fi
 # --- 3. the dialplan ---------------------------------------------------------
 FUSIONPBX_ROOT=${FUSIONPBX_ROOT:-} "$PHP" "$HERE/dialplan.php" apply
 
+# --- 4. callers from outside -------------------------------------------------
+if [ -n "$outside" ]; then
+    FUSIONPBX_ROOT=${FUSIONPBX_ROOT:-} "$PHP" "$HERE/setting.php" outside "$outside"
+else
+    FUSIONPBX_ROOT=${FUSIONPBX_ROOT:-} "$PHP" "$HERE/setting.php" show
+fi
+
 echo
 echo "Done. Turn it on per extension from the portal (Call Forward -> Busy announcement)"
 echo "or in the GUI: Extension -> Extension Settings -> type variable, name busy_announcement,"
-echo "value 'default' or a recording's full path. Undo: rollback.sh"
+echo "value 'default' or a recording's full path. Callers from outside: --outside early|answer"
+echo "(or Advanced -> Default Settings -> busy_announcement / outside_callers). Undo: rollback.sh"
