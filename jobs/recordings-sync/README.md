@@ -48,8 +48,9 @@ download them before 1 January." The old cleanup did not keep to that: every nig
 deleted whatever had passed 90 days. Of the 2,028 recordings that the e-mail of
 18 December listed as "not downloaded yet", 1,362 had left the portal by 23 December.
 
-Now the cleanup uses the same date as `jobs/recording-export-status.php` and
-`jobs/cdr-export-status.php`. Recordings and call records are kept 95 to 126 days.
+Now the cleanup uses the same date as the portal and the e-mail, which have it from
+`lib/retention_rule.php`. Recordings and call records are kept 95 to 126 days.
+`jobs/call-record-restore` brings the 1,362 back.
 
 ## The old recordings on .105
 

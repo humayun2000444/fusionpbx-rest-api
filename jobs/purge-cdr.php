@@ -43,6 +43,11 @@ if ($rd < $dd) {
     exit(1);
 }
 
+// The rollup looks ahead: its cutoff is for its purge_date, up to a month from now.
+// Deleting by it today would take records that are only 60 days old.
+$latest = date('Y-m-d', strtotime("-$rd days"));
+if ($cutoff > $latest) { $cutoff = $latest; }
+
 if (!$apply) { echo "=== DRY RUN — nothing will be deleted (pass --apply) ===\n"; }
 printf("cutoff %s   keep %dd   customers told %dd\n", $cutoff, $rd, $dd);
 

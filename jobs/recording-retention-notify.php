@@ -25,13 +25,15 @@
  *  (domain, purge_date, milestone), so a daily cron cannot re-send yesterday's
  *  warning.
  *
- *  Never promise a deletion the system will not perform. purge-retention.sh is
- *  report-only until someone adds --apply, and it refuses to delete
- *  un-downloaded recordings anyway. The wording below says data "is scheduled
- *  for removal" and that we will hold it if asked -- both true today.
+ *  Say what the cleanup on this server really does, see lib/retention_rule.php.
+ *  Where everything old goes on the 1st (CCL), the mail names that date and
+ *  offers to hold the recordings: KEEP_DAYS in /etc/default/recordings does it.
+ *  Where they go every night after 90 days (BTCL), it says so, covers the 31
+ *  days until the next mail, and does not offer to hold anything.
  */
 
 require_once dirname(__DIR__, 3) . '/resources/require.php';
+require_once dirname(__DIR__) . '/lib/retention_rule.php';
 
 // Through the gateway. An earlier version posted straight to 10.10.194.249:7001
 // assuming that was TelcoREST; it is a different service and returned 404 for
@@ -237,6 +239,8 @@ $min_recordings = MIN_RECORDINGS;
 foreach ($argv as $a) { if (strpos($a, '--min=') === 0) { $min_recordings = (int) substr($a, 6); } }
 
 $database = new database;
+$rule  = retention_rule($database);
+$daily = $rule['rule'] === 'daily';
 
 // What customers are told. The purge keeps longer than this on purpose, so
 // "at least N days" is always true. Never quote the real figure to a customer:
@@ -419,16 +423,17 @@ if (empty($rows)) { echo "no domain has recordings — nothing to send\n"; exit(
 
 $partner_email = rtc_partner_emails($rows);
 
-$today = new DateTime('today');
+$today = new DateTime($rule['today']);
 $sent = 0; $skipped = 0; $unaddressed = array(); $preview = array(); $below_threshold = array();
 
 // Every domain shares the same purge date, so report the schedule once. A job
 // that prints nothing on a quiet day looks identical to a broken one.
 $sample_days = null;
-if (!empty($rows[0]['purge_date'])) {
-    $sample_days = (int) $today->diff(new DateTime($rows[0]['purge_date']))->format('%r%a');
-    printf("purge date %s is %d day(s) away. Notices go out at %d days (everyone) and %s days (only those behind).\n",
-        $rows[0]['purge_date'], $sample_days, NOTICE_DAYS_BEFORE_PURGE, implode('/', URGENT_DAYS));
+$sample_date = $daily ? $rule['next_first'] : $rows[0]['purge_date'];
+if (!empty($sample_date)) {
+    $sample_days = (int) $today->diff(new DateTime($sample_date))->format('%r%a');
+    printf(($daily ? "recordings go every night; the 1st, %s," : "purge date %s") . " is %d day(s) away. Notices go out at %d days (everyone) and %s days (only those behind).\n",
+        $sample_date, $sample_days, NOTICE_DAYS_BEFORE_PURGE, implode('/', URGENT_DAYS));
     $is_notice_day = ($sample_days === NOTICE_DAYS_BEFORE_PURGE) || in_array($sample_days, URGENT_DAYS, true);
     if ($send_now)          { echo "--send-now: sending the monthly notice regardless of the schedule.\n\n"; }
     else if ($is_notice_day){ echo "Today IS a notice day.\n\n"; }
@@ -436,8 +441,11 @@ if (!empty($rows[0]['purge_date'])) {
 }
 
 foreach ($rows as $r) {
-    $purge = new DateTime($r['purge_date']);
-    $days  = (int) $today->diff($purge)->format('%r%a');
+    // The mails go out 14 and 3 days before the 1st, whatever the rule. With the
+    // daily one purge_date is not that day but the end of the window we look at.
+    $cycle  = $daily ? $rule['next_first'] : $r['purge_date'];
+    $days   = (int) $today->diff(new DateTime($cycle))->format('%r%a');
+    $window = (int) $today->diff(new DateTime($r['purge_date']))->format('%r%a');
 
     // The monthly notice goes to EVERY customer. The urgent follow-up goes only
     // to customers who still have un-downloaded data -- there is no reason to
@@ -473,7 +481,7 @@ foreach ($rows as $r) {
     $dup = $database->select(
         "SELECT 1 FROM v_recording_notice_log
           WHERE domain_uuid=:d AND purge_date=:p AND milestone=:m",
-        array('d'=>$r['domain_uuid'], 'p'=>$r['purge_date'], 'm'=>$milestone), 'row');
+        array('d'=>$r['domain_uuid'], 'p'=>$cycle, 'm'=>$milestone), 'row');
     if (!empty($dup)) { $skipped++; continue; }
 
     $gb      = number_format(((float) $r['pending_bytes']) / 1073741824, 1);
@@ -487,7 +495,10 @@ foreach ($rows as $r) {
 
     // The subject must not promise a removal the body then says is not happening.
     $at_risk_subj = (int) $r['at_risk_count'];
-    if ($pending > 0 && $milestone <= 3) {
+    if ($pending > 0 && $daily) {
+        $subject = ($milestone <= 3 ? 'Action needed: ' : '') . "$count call "
+                 . rn_plural($pending, 'recording', 'recordings') . " will be deleted in the next $window days";
+    } else if ($pending > 0 && $milestone <= 3) {
         $subject = "Action needed: $count call " . rn_plural($pending, 'recording', 'recordings')
                  . " will be removed on $removal";
     } else if ($pending > 0) {
@@ -508,7 +519,22 @@ foreach ($rows as $r) {
     // for the notice that does matter.
     $at_risk = (int) $r['at_risk_count'];
 
-    if ($at_risk > 0) {
+    if ($daily) {
+        $body .= "Every recording is deleted $display_days days after the call. ";
+        if ($at_risk > 0) {
+            $body .= "In the next $window days\nthat will be the recordings from before $cutoff.\n\n";
+        } else {
+            $body .= "Nothing is due in the\nnext $window days.\n\n";
+        }
+        if ($pending > 0) {
+            $body .= "$count of them (about $gb GB) " . rn_plural($pending, 'has', 'have') . " not been downloaded yet";
+            $body .= $oldest ? ", the oldest from $oldest.\n" : ".\n";
+            $body .= "The oldest ones go first, every night.\n\n";
+            $body .= "If you need to keep these, please download them now.\n\n";
+        } else if ($at_risk > 0) {
+            $body .= "All of them have already been downloaded, so nothing will be lost.\n\n";
+        }
+    } else if ($at_risk > 0) {
         $body .= "Recordings are kept for at least $display_days days. Recordings from before "
                . "$cutoff are scheduled for removal on $removal.\n\n";
         if ($pending > 0) {
@@ -545,10 +571,12 @@ foreach ($rows as $r) {
     $html = '';
     $tpl = is_readable(MAIL_TEMPLATE) ? file_get_contents(MAIL_TEMPLATE) : false;
     if ($tpl !== false) {
+        $questions = $daily ? 'Questions?' : 'Questions, or need more time?';
         if ($pending > 0) {
             $preheader = "$count " . rn_plural($pending, 'recording', 'recordings')
                        . " have not been downloaded yet. "
-                       . "They are removed on " . rn_date($r['purge_date']) . ".";
+                       . ($daily ? "They will be deleted in the next $window days."
+                                 : "They are removed on " . rn_date($r['purge_date']) . ".");
             $alert = '<tr><td style="padding:0 28px;"><div style="margin-top:20px;background:#fef3f2;'
                    . 'border:1px solid #fecdca;border-left:4px solid #d92d20;border-radius:6px;padding:14px 16px;">'
                    . '<div style="color:#b42318;font-size:13px;font-weight:700;letter-spacing:.4px;'
@@ -556,15 +584,26 @@ foreach ($rows as $r) {
                    . '<div style="color:#7a271a;font-size:14px;line-height:1.6;padding-top:5px;">'
                    . '<strong>' . $count . ' ' . rn_plural($pending, 'recording', 'recordings')
                    . ' (' . rn_size($r['pending_bytes']) . ')</strong>'
-                   . ' have not been downloaded yet. They will be removed on <strong>'
-                   . rn_date($r['purge_date']) . '</strong>.</div></div></td></tr>';
+                   . ' have not been downloaded yet. '
+                   . ($daily ? 'They will be deleted in the next <strong>' . $window . ' days</strong>, the oldest first.'
+                             : 'They will be removed on <strong>' . rn_date($r['purge_date']) . '</strong>.')
+                   . '</div></div></td></tr>';
         } else {
             $preheader = "$total call " . rn_plural((int) $r['total_count'], 'recording', 'recordings')
-                       . " on file. Nothing is due for removal.";
+                       . " on file. " . ($daily && $at_risk > 0 ? "Everything due for removal has been downloaded."
+                                                                 : "Nothing is due for removal.");
             $alert = '';
         }
 
-        if ($at_risk > 0) {
+        if ($daily) {
+            $intro = 'Your Cloud PBX currently holds <strong>' . $total . ' call '
+                   . rn_plural((int) $r['total_count'], 'recording', 'recordings') . '</strong>.<br><br>'
+                   . 'Every recording is deleted <strong>' . $display_days . ' days</strong> after the call. '
+                   . ($at_risk > 0
+                       ? 'In the next <strong>' . $window . ' days</strong> that will be the recordings made before <strong>'
+                         . rn_date($r['cutoff_date']) . '</strong>.'
+                       : 'Nothing is due in the next ' . $window . ' days.');
+        } else if ($at_risk > 0) {
             $intro = 'Your Cloud PBX currently holds <strong>' . $total . ' call '
                    . rn_plural((int) $r['total_count'], 'recording', 'recordings') . '</strong>.<br><br>'
                    . 'Recordings are kept for at least <strong>' . $display_days . ' days</strong>. '
@@ -586,15 +625,16 @@ foreach ($rows as $r) {
                FROM v_cdr_export_status WHERE domain_uuid = :d",
             array('d' => $r['domain_uuid']), 'row');
 
-        $rows = rn_row('Total recordings on file', $total);
+        $table = rn_row('Total recordings on file', $total);
         if ($at_risk > 0) {
-            $rows .= rn_row('Due for removal on ' . rn_date($r['purge_date']), number_format($at_risk));
-            $rows .= rn_row('Not yet downloaded',
+            $table .= rn_row($daily ? "To be deleted in the next $window days"
+                                   : 'Due for removal on ' . rn_date($r['purge_date']), number_format($at_risk));
+            $table .= rn_row('Not yet downloaded',
                             $count . '  (' . rn_size($r['pending_bytes']) . ')', $pending > 0);
-            $rows .= rn_row('Oldest not yet downloaded',
+            $table .= rn_row('Oldest not yet downloaded',
                             $oldest ? $oldest : 'n/a', false, true);
         } else {
-            $rows .= rn_row('Due for removal', 'none', false, true);
+            $table .= rn_row('Due for removal', 'none', false, true);
         }
 
         // CDR section, only when there is something to say. A customer with no
@@ -603,11 +643,11 @@ foreach ($rows as $r) {
             $cdr_total   = number_format((int) $cdr['total_count']);
             $cdr_at_risk = (int) $cdr['at_risk_count'];
             $cdr_pending = (int) $cdr['pending_count'];
-            $rows .= rn_row('Call records on file', $cdr_total);
+            $table .= rn_row('Call records on file', $cdr_total);
             if ($cdr_at_risk > 0) {
-                $rows .= rn_row('Call records due for removal', number_format($cdr_at_risk));
+                $table .= rn_row('Call records due for removal', number_format($cdr_at_risk));
                 if ($cdr_pending > 0) {
-                    $rows .= rn_row('Call records not yet downloaded',
+                    $table .= rn_row('Call records not yet downloaded',
                                     number_format($cdr_pending), true, true);
                 }
             }
@@ -615,9 +655,9 @@ foreach ($rows as $r) {
 
         $html = str_replace(
             array('{{PREHEADER}}', '{{ALERT_BLOCK}}', '{{INTRO_HTML}}',
-                  '{{SUMMARY_ROWS}}', '{{PORTAL_URL}}', '{{DOMAIN}}'),
+                  '{{SUMMARY_ROWS}}', '{{PORTAL_URL}}', '{{QUESTIONS}}', '{{DOMAIN}}'),
             array(htmlspecialchars($preheader, ENT_QUOTES, 'UTF-8'), $alert, $intro,
-                  $rows, PORTAL_URL, htmlspecialchars($r['domain_name'], ENT_QUOTES, 'UTF-8')),
+                  $table, PORTAL_URL, $questions, htmlspecialchars($r['domain_name'], ENT_QUOTES, 'UTF-8')),
             $tpl);
 
         // An unreplaced token is visible in the customer's inbox. Send the
@@ -700,7 +740,7 @@ foreach ($rows as $r) {
         "INSERT INTO v_recording_notice_log (domain_uuid, purge_date, milestone, recipients, pending_count)
          VALUES (:d, :p, :m, :r, :c)
          ON CONFLICT (domain_uuid, purge_date, milestone) DO NOTHING",
-        array('d'=>$r['domain_uuid'], 'p'=>$r['purge_date'], 'm'=>$milestone,
+        array('d'=>$r['domain_uuid'], 'p'=>$cycle, 'm'=>$milestone,
               'r'=>$to, 'c'=>(int) $r['pending_count']));
 
     printf("sent %-42s day-%-2d -> %s\n", $r['domain_name'], $milestone, $to);

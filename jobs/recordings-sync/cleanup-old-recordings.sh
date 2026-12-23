@@ -9,9 +9,9 @@
 # what is more than KEEP_DAYS days old on that day. This is the date that the
 # portal and the monthly e-mail give the customer: "Recordings from before 28
 # September are scheduled for removal on 1 January, please download them before".
-# jobs/recording-export-status.php and cdr-export-status.php compute the same
-# date. Do not go back to deleting each night whatever has passed 90 days: that
-# took recordings away up to two weeks before the day the customer was told.
+# lib/retention_rule.php computes the same date for them. Do not go back to
+# deleting each night whatever has passed 90 days: that took recordings away up
+# to two weeks before the day the customer was told.
 #
 # Only <domain>/archive/... is touched. Uploaded audio (greetings,
 # announcements) lies next to that folder and is never deleted.
@@ -23,7 +23,7 @@
 set -uo pipefail
 DIR=${CLEAN_DIR:-/var/lib/freeswitch/recordings}
 LOG=${CLEAN_LOG:-/var/log/recordings-cleanup.log}
-KEEP_DAYS=95          # as in recordings-sync.sh and recording-export-status.php
+KEEP_DAYS=95          # as in recordings-sync.sh and lib/retention_rule.php
 # shellcheck source=/dev/null
 [ -r "${CLEAN_CONF:-/etc/default/recordings}" ] && . "${CLEAN_CONF:-/etc/default/recordings}"
 

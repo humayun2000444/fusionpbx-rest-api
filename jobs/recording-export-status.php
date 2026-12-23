@@ -19,29 +19,22 @@
 define('RECORDING_BYTES_PER_SEC', 4000);   // ~32 kbps mono mp3
 
 require_once dirname(__DIR__, 3) . '/resources/require.php';
+require_once dirname(__DIR__) . '/lib/retention_rule.php';
 
 $database = new database;
 
-// Purge runs on the 1st of each month (cron: `40 3 1 * *`).
-//
-// This MUST match when purge-retention.sh actually runs, because that script
-// computes its own cutoff as "today - retention_days". If the UI promises a
-// different date than the day the script runs, the cutoff it announces and the
-// cutoff it applies drift by up to a month -- and you will have told customers
-// the wrong deletion date in writing.
-$purge_date = date('Y-m-01', strtotime('first day of next month'));
-
-// Two numbers on purpose.
-//
-//   RETENTION_DAYS  what we actually keep, and what the purge deletes against
-//   DISPLAY_DAYS    what customers are told
-//
+// Two numbers on purpose: what we actually keep, and what customers are told.
 // We keep LONGER than we promise, never shorter. A customer who is told 90 days
 // and finds their recordings gone on day 91 has a real complaint; one who is
 // told 90 and finds them still there on day 94 has not. Every customer-facing
-// string says "at least N days", which stays true for as long as the first
-// number is the larger one.
-$retention_days = 95;
+// string says "at least N days".
+//
+// The dates have to be those of the cleanup that runs on this server, otherwise
+// customers get the wrong deletion date in writing: see lib/retention_rule.php.
+$rule           = retention_rule($database);
+$purge_date     = $rule['purge_date'];
+$cutoff         = $rule['cutoff_date'];
+$retention_days = $rule['retention_days'];
 $display_days   = 90;
 if ($retention_days < $display_days) {
     fwrite(STDERR, "REFUSING: retention_days ($retention_days) is below display_days "
@@ -52,8 +45,7 @@ if ($retention_days < $display_days) {
 $domains = $database->select("SELECT domain_uuid, domain_name FROM v_domains", array(), 'all');
 if (empty($domains)) { fwrite(STDERR, "no domains\n"); exit(1); }
 
-$cutoff = date('Y-m-d', strtotime($purge_date . ' -' . $retention_days . ' days'));
-printf("purge_date=%s keep=%dd tell-customers=%dd cutoff=%s\n", $purge_date, $retention_days, $display_days, $cutoff);
+printf("rule=%s purge_date=%s keep=%dd tell-customers=%dd cutoff=%s\n", $rule['rule'], $purge_date, $retention_days, $display_days, $cutoff);
 
 foreach ($domains as $d) {
     $p = array("domain_uuid" => $d['domain_uuid'], "cutoff" => $cutoff);
