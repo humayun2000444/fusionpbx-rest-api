@@ -120,6 +120,13 @@ if ($body instanceof stdClass) {
 	unset($ws, $key);
 }
 
+// Values must be written in plain characters, or the checks that follow would not see what they say
+// (see rest_has_char_reference). No value of any action has a use for a character reference.
+$bad_field = rest_find_char_reference($body);
+if($bad_field !== null) {
+	return_error("invalid " . $bad_field . ": character references such as &#36; are not allowed", 400);
+}
+
 $validation_errors = ensure_parameters($body, array("action"));
 if($validation_errors) {
 	return_error($validation_errors, 400);

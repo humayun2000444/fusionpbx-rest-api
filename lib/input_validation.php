@@ -225,10 +225,50 @@ function rest_is_ringback($v) {
 }
 
 /**
+ * True when text holds a numeric character reference, such as "&#36;" or
+ * "&#x24;".
+ *
+ * A value may be written into XML without its "&" escaped, and is then read
+ * back as the character. The checks here see the text before that happens, so
+ * a value has to say what it means in plain characters. Leading zeros and
+ * "&#x0x24;" are read back too (checked against the FreeSWITCH 1.10.12
+ * library). The pattern is a little wider than that: it also refuses spaces or
+ * a sign before the digits.
+ *
+ * One form is let through: "&#36;{name}", a plain variable. It says no more than
+ * "${name}", which is allowed, and it is the only way for an IVR option to name
+ * a variable that ivr.conf.lua strips. The CRM's campaign ID depends on it.
+ */
+function rest_has_char_reference($v) {
+    $v = (string) $v;
+    if (strpos($v, '&#') === false) return false;
+    $v = preg_replace('/&#36;\{[A-Za-z0-9_.-]+\}/', '', $v);
+    return preg_match('/&#(?:x\s*[+-]?(?:0x)?[0-9a-f]+|\s*[+-]?[0-9]+);/i', $v) === 1;
+}
+
+/**
+ * The name of the first field of a request that holds one, or null. rest.php
+ * asks this about every request, so it also covers the many fields (names,
+ * descriptions, caller IDs) that no other check looks at.
+ */
+function rest_find_char_reference($value, $name = 'value') {
+    if (is_string($value)) return rest_has_char_reference($value) ? $name : null;
+    if (is_array($value) || is_object($value)) {
+        foreach ($value as $key => $item) {
+            $found = rest_find_char_reference($item, is_int($key) ? $name . '[' . $key . ']' : (string) $key);
+            if ($found !== null) return $found;
+        }
+    }
+    return null;
+}
+
+/**
  * Why a value may not be used as the data of a dialplan action (or of a dial
  * string / an IVR option), or null when it may. It refuses:
  *  - control characters (a newline ends an ESL command, and has no business
  *    in an action), and double quotes;
+ *  - character references, which can spell any of the things refused below
+ *    (see rest_has_char_reference);
  *  - "${" other than a plain ${name} / ${name:offset:length} reference:
  *    ${system(...)} and ${lua(...)} call those APIs when the action runs, and
  *    a nested ${..${x}..} can assemble such a call;
@@ -248,6 +288,7 @@ function rest_dialplan_data_error($data) {
     // cannot vouch for; a double quote is what ends an attribute. (< and > stay
     // allowed: Alert-Info values and regex groups such as (?<name>...) use them.)
     if (strpos($data, '"') !== false) return "double quotes are not allowed";
+    if (rest_has_char_reference($data)) return "character references such as &#36; are not allowed";
     $rest = preg_replace('/\$\{[A-Za-z0-9_.-]+(?::-?[0-9]+){0,2}\}/', '', $data);
     if (strpos($rest, '${') !== false) return "only plain \${variable} references are allowed";
     // A variable starts the data, or follows a separator of set/export
