@@ -1,0 +1,658 @@
+<?php
+/**
+ * What the campaign (call broadcast) actions and the scheduler share: the command
+ * that places a call, the result of each call, retries, starting by the clock, and
+ * closing a campaign.
+ *
+ * A power campaign hands its whole list to the switch when it starts, each call with
+ * its own delay. A lead is 'calling' from then on, and last_attempt_at is the moment
+ * of its call: in the future, it is still waiting for its turn. broadcast_leads_now()
+ * reads the leads that way.
+ *
+ * Start, retry and the scheduler each used to build the command themselves, and the
+ * copies drifted apart. The scheduler dialled a gateway by a fixed name, which fails
+ * on a server without one, and a retry sent no toll_allow, so it matched no outbound
+ * route where routes ask for it. There is one now: broadcast_call_command().
+ *
+ * Needs lib/input_validation.php and FusionPBX's database, settings and event_socket
+ * classes. All time arithmetic is left to the database: the columns hold its clock,
+ * which is not PHP's time zone on every server.
+ */
+
+// Broadcast values end up in the originate command that places each call:
+// the destination as the extension to dial (for 'playback', a file name in a
+// variable), the rest as variables in a {^^:name='value':...} list.
+// FreeSWITCH's originate strips those single quotes BEFORE it splits the list
+// on ':', so the quoting does not protect a ':' - free text holding one could
+// add a variable such as execute_on_answer. Hence the ':' checks on top of
+// the shared validators (2026-12 incident). create and update have their own
+// copies, hence the function_exists().
+if (!function_exists('broadcast_destination_ok')) {
+    /** A recording file name for a 'playback' broadcast, otherwise an extension, optionally "<extension> XML <context>". */
+    function broadcast_destination_ok($type, $data) {
+        if ($type === 'playback') return rest_is_quotable_text($data, 255) && strpos($data, ':') === false;
+        return preg_match('/\A(\S+)(?: +XML +(\S+))?\z/', (string) rest_str($data), $m) === 1
+            && rest_is_extension($m[1]) && (empty($m[2]) || rest_is_context($m[2]));
+    }
+}
+
+if (!function_exists('broadcast_field_error')) {
+    /**
+     * The 400 reply for the first value in $b that may not go into that command,
+     * or null. $b holds v_call_broadcasts columns, plus the domain_name /
+     * toll_allow a caller resolved for the command. Empty values are skipped:
+     * the callers use defaults for those.
+     */
+    function broadcast_field_error($b) {
+        $v = function ($k) use ($b) { return isset($b[$k]) && $b[$k] !== '' ? $b[$k] : null; };
+        $type = trim((string) rest_str($v('broadcast_destination_type')));
+        if (($x = $v('broadcast_caller_id_name')) !== null && !(rest_is_caller_id_name($x) && strpos($x, ':') === false)) {
+            return rest_invalid('broadcast_caller_id_name', 'printable text without quotes, brackets, commas or colons');
+        }
+        if (($x = $v('broadcast_caller_id_number')) !== null && !rest_is_caller_id_number_list($x)) {
+            return rest_invalid('broadcast_caller_id_number', 'comma-separated numbers, digits optionally led by +');
+        }
+        if (($x = $v('broadcast_destination_data')) !== null && !broadcast_destination_ok($type, $x)) {
+            return rest_invalid('broadcast_destination_data', $type === 'playback'
+                ? 'a recording file name without quotes, brackets or colons' : 'an extension, or "<extension> XML <context>"');
+        }
+        if (($x = $v('broadcast_accountcode')) !== null && !(rest_is_quotable_text($x, 255) && strpos($x, ':') === false)) {
+            return rest_invalid('broadcast_accountcode', 'printable text without quotes, brackets or colons');
+        }
+        foreach (array('broadcast_toll_allow', 'toll_allow') as $k) {
+            if (($x = $v($k)) !== null && !rest_is_toll_allow($x)) return rest_invalid($k, 'letters, digits, spaces and . _ : , - only');
+        }
+        foreach (array('call_broadcast_uuid', 'domain_uuid') as $k) {
+            if (($x = $v($k)) !== null && !rest_is_uuid($x)) return rest_invalid($k, 'not a UUID');
+        }
+        if (($x = $v('domain_name')) !== null && !rest_is_domain_name($x)) return rest_invalid('domain_name', 'not a domain name');
+        return null;
+    }
+}
+
+if (!function_exists('broadcast_default_toll_allow')) {
+    /**
+     * What a broadcast call should present as its dialling permission.
+     *
+     * An outbound route may gate on ${toll_allow}:
+     *
+     *     <condition field="${toll_allow}" expression="domestic"/>
+     *
+     * A registered phone passes that because FreeSWITCH stamps the extension's
+     * directory variables onto its channel. The dialler originates a LOOPBACK, so
+     * there is no user, no directory lookup and no toll_allow at all - and the call
+     * then matches no outbound route, dying with 0s PDD and "No Answer" before an
+     * INVITE is ever sent. FusionPBX's own toll_allow_refresh cannot rescue it
+     * either: that looks the value up by CALLER extension, and the dialler sets the
+     * caller id to the DESTINATION number so the queue shows who is being called.
+     *
+     * Campaign value wins; otherwise the `call_broadcast.default_toll_allow`
+     * setting, otherwise 'domestic'. Deliberately not the full
+     * local:domestic:international - a campaign is authorised by whoever created
+     * it, but it should not silently acquire international dialling.
+     *
+     * Inert where no route reads the variable.
+     */
+    function broadcast_default_toll_allow($database) {
+        $row = $database->select(
+            "SELECT default_setting_value FROM v_default_settings "
+            ."WHERE default_setting_category = 'call_broadcast' "
+            ."AND default_setting_subcategory = 'default_toll_allow' "
+            ."AND default_setting_enabled = 'true' LIMIT 1",
+            array(), "row"
+        );
+        $value = !empty($row['default_setting_value']) ? trim($row['default_setting_value']) : '';
+        return $value !== '' ? $value : 'domestic';
+    }
+}
+
+/**
+ * What all calls of one campaign have in common, checked before any of it goes into
+ * a command. Returns array('error' => ...) when the campaign cannot be dialled.
+ */
+function broadcast_call_plan($database, $broadcast, $domain_uuid, $domain_name) {
+    $text = function ($column, $default) use ($broadcast) {
+        return !empty($broadcast[$column]) ? $broadcast[$column] : $default;
+    };
+    $number = function ($column, $default) use ($broadcast) {
+        return isset($broadcast[$column]) && is_numeric($broadcast[$column]) ? $broadcast[$column] : $default;
+    };
+
+    $toll_allow = isset($broadcast['broadcast_toll_allow']) ? trim((string) $broadcast['broadcast_toll_allow']) : '';
+    if ($toll_allow === '') $toll_allow = broadcast_default_toll_allow($database);
+
+    // Stored values go into the originate command for every call, and the row may predate the checks in
+    // create/update or have been written straight to the database: refuse anything that could inject (2026-12 incident)
+    $invalid = broadcast_field_error(array("domain_uuid" => $domain_uuid, "domain_name" => $domain_name,
+        "toll_allow" => $toll_allow) + $broadcast);
+    if ($invalid !== null) return $invalid;
+
+    // Several caller IDs may be given, separated by commas: each call takes one at random
+    $caller_ids = array_values(array_filter(array_map('trim', explode(',', $text('broadcast_caller_id_number', '0000000000')))));
+    if (empty($caller_ids)) $caller_ids = array('0000000000');
+
+    // PLAYBACK destination - the answered party hears a recording instead of
+    // being connected to a person. broadcast_destination_data then holds the
+    // recording FILENAME rather than an extension, resolved against the domain's
+    // recordings directory exactly the way recording-list.php resolves it.
+    // Checked here, before anything is dialled, so a missing file fails the
+    // start instead of dialling the whole list into silence.
+    $destination = $broadcast['broadcast_destination_data'];
+    $playback_file = '';
+    if (isset($broadcast['broadcast_destination_type']) && trim($broadcast['broadcast_destination_type']) === 'playback') {
+        if (empty($destination)) return array("error" => "No recording selected for this broadcast");
+        $settings = new settings(array("domain_uuid" => $domain_uuid));
+        $recordings = $settings->get('switch', 'recordings', '/var/lib/freeswitch/recordings');
+        $playback_file = $recordings . '/' . $domain_name . '/' . basename($destination);
+        if (!is_readable($playback_file)) {
+            return array("error" => "Recording not found on this server: " . basename($destination));
+        }
+    }
+
+    return array(
+        "call_broadcast_uuid" => $broadcast['call_broadcast_uuid'],
+        "domain_uuid" => $domain_uuid,
+        "domain_name" => $domain_name,
+        "caller_id_name" => $text('broadcast_caller_id_name', 'Call Broadcast'),
+        "caller_ids" => $caller_ids,
+        "accountcode" => $text('broadcast_accountcode', $domain_name),
+        "toll_allow" => $toll_allow,
+        "avmd" => isset($broadcast['broadcast_avmd']) && $broadcast['broadcast_avmd'] == "true",
+        "destination" => $destination,
+        "playback_file" => $playback_file,
+        // Where the answered leg goes: a dialplan destination, or the recording.
+        // ${broadcast_audio_file} is expanded by FreeSWITCH when the application
+        // runs, which keeps a filename containing spaces off the originate command
+        // line, where it would be split as an argument.
+        "target" => $playback_file !== '' ? '&playback(${broadcast_audio_file})' : $destination . " XML " . $domain_name,
+        "start_seconds" => $number('broadcast_start_time', 3),
+        "concurrent" => $number('broadcast_concurrent_limit', 5),
+        "spacing" => $number('broadcast_timeout', 30)
+    );
+}
+
+/**
+ * The command that places one call of the campaign, $delay seconds from now.
+ * Every call waits under the campaign's own id, so that Stop cancels all of them,
+ * retries included, with one sched_del.
+ */
+function broadcast_call_command($plan, $phone, $delay) {
+    // For outbound broadcast:
+    //   origination_caller_id = what the called party sees (the company's number)
+    //   caller_id = what shows in the call center queue (the number being called)
+    // The ^^: prefix exports the variables through all legs, including loopback
+    $vars = "^^:ignore_early_media=true:ignore_display_updates=true:sip_cid_type=none";
+    $vars .= ":origination_number=" . $phone;
+    $vars .= ":destination_number=" . $phone;
+    $vars .= ":origination_caller_id_name='" . $plan['caller_id_name'] . "'";
+    $vars .= ":origination_caller_id_number=" . $plan['caller_ids'][array_rand($plan['caller_ids'])];
+    $vars .= ":caller_id_number=" . $phone;
+    $vars .= ":caller_id_name=" . $phone;
+    $vars .= ":effective_caller_id_number=" . $phone;
+    $vars .= ":effective_caller_id_name=" . $phone;
+    $vars .= ":domain_uuid=" . $plan['domain_uuid'];
+    $vars .= ":domain=" . $plan['domain_name'];
+    $vars .= ":domain_name=" . $plan['domain_name'];
+    $vars .= ":accountcode='" . $plan['accountcode'] . "'";
+    $vars .= ":call_broadcast_uuid=" . $plan['call_broadcast_uuid'];
+    if ($plan['playback_file'] !== '') {
+        $vars .= ":broadcast_audio_file='" . $plan['playback_file'] . "'";
+    }
+    if (!empty($plan['toll_allow'])) {
+        $vars .= ":toll_allow='" . $plan['toll_allow'] . "'";
+    }
+    if ($plan['avmd']) {
+        // Answering machine detection by silence. Human: says "Hello?", then waits (quick silence).
+        // Machine: plays a long greeting. Parameters: silence_thresh silence_hits listen_hits timeout_ms
+        if ($plan['playback_file'] === '') {
+            // quoted: "<extension> XML <context>" holds spaces, which would split the originate arguments
+            $vars .= ":amd_destination='" . $plan['destination'] . "'";
+        }
+        $vars .= ":execute_on_answer='wait_for_silence 200 25 3 4000'";
+    }
+    return "bgapi sched_api +" . $delay . " " . $plan['call_broadcast_uuid'] . " bgapi originate "
+        . "{" . $vars . "}loopback/" . $phone . "/" . $plan['domain_name'] . " " . $plan['target'];
+}
+
+/** After this many seconds a call without a record never took place: longer than any conversation. */
+const BROADCAST_OVERDUE = 7200;
+
+/**
+ * How a call nobody took is filed, by its hangup_cause (SQL). Many carriers end a call
+ * that rang and was not picked up with "normal clearing" or "normal, unspecified".
+ */
+const BROADCAST_UNANSWERED = "CASE WHEN hangup_cause = 'USER_BUSY' THEN 'busy'
+    WHEN hangup_cause IN ('NO_ANSWER', 'NO_USER_RESPONSE', 'ORIGINATOR_CANCEL', 'CALL_REJECTED', 'NORMAL_CLEARING', 'NORMAL_UNSPECIFIED') THEN 'no_answer'
+    ELSE 'failed' END";
+
+/** Whether a call nobody took, ended by $cause, is one the campaign calls again. $causes: its own list, comma separated. */
+function broadcast_retry_cause($cause, $causes) {
+    $causes = array_map('trim', explode(',', !empty($causes) ? $causes : 'NO_ANSWER,USER_BUSY'));
+    if (in_array($cause, array('NORMAL_CLEARING', 'NORMAL_UNSPECIFIED'), true)) $cause = 'NO_ANSWER'; // see BROADCAST_UNANSWERED
+    return in_array($cause, $causes, true);
+}
+
+/**
+ * The leads as they stand, for use in place of the table: FROM broadcast_leads_now().
+ * One whose turn has not come is pending, and its call is not an attempt yet. Times
+ * carry their UTC offset; the table holds the database's own clock without saying
+ * which that is, and a browser took it for its own.
+ */
+function broadcast_leads_now() {
+    $waiting = "(lead_status = 'calling' AND COALESCE(last_attempt_at > NOW(), false))";
+    return "(SELECT call_broadcast_lead_uuid, call_broadcast_uuid, domain_uuid, phone_number, hangup_cause, max_attempts,
+                    call_duration, billsec, xml_cdr_uuid, call_uuid, insert_date, update_date,
+                    CASE WHEN NOT $waiting THEN lead_status WHEN attempts > 1 THEN 'retry_pending' ELSE 'pending' END AS lead_status,
+                    CASE WHEN $waiting THEN attempts - 1 ELSE attempts END AS attempts,
+                    CASE WHEN NOT $waiting THEN CAST(last_attempt_at AS timestamptz) END AS last_attempt_at,
+                    CASE WHEN $waiting AND attempts > 1 THEN CAST(last_attempt_at AS timestamptz)
+                         ELSE CAST(next_retry_at AS timestamptz) END AS next_retry_at
+             FROM v_call_broadcast_leads) AS leads";
+}
+
+/**
+ * Leave out the numbers of the company's Do Not Disturb list: "we will not call them".
+ *
+ * The switch's own block rule does not hold for a campaign. It turns a call down with
+ * a SIP reply, which means nothing to the internal channel a campaign calls through:
+ * the rule counted the call as blocked and the customer was rung all the same.
+ *
+ * Like that rule, an entry covers every number that begins with it, with or without its
+ * country code. A mobile number is the same number however either side wrote it.
+ */
+function broadcast_skip_blocked($database, $call_broadcast_uuid, $domain_uuid) {
+    $mobile = "'^[+]?(?:00)?(?:880|0)?(1[3-9][0-9]{8})$'";
+    $database->execute(
+        "WITH blocked AS MATERIALIZED (
+             SELECT call_block_number AS number, concat(call_block_country_code, call_block_number) AS whole,
+                    substring(concat(call_block_country_code, call_block_number) from $mobile) AS mobile
+             FROM v_call_block
+             WHERE (domain_uuid = :domain_uuid OR domain_uuid IS NULL) AND extension_uuid IS NULL
+               AND call_block_enabled = 'true' AND call_block_direction = 'outbound' AND call_block_number <> ''
+         )
+         UPDATE v_call_broadcast_leads l
+         SET lead_status = 'skipped', hangup_cause = 'DO_NOT_DISTURB', next_retry_at = NULL, update_date = NOW()
+         WHERE l.call_broadcast_uuid = :uuid AND l.lead_status IN ('pending', 'retry_pending')
+           AND (substring(l.phone_number from $mobile) IN (SELECT mobile FROM blocked WHERE mobile IS NOT NULL)
+                OR EXISTS (SELECT 1 FROM blocked b WHERE b.mobile IS NULL
+                           AND (l.phone_number LIKE b.number || '%' OR l.phone_number LIKE b.whole || '%')))",
+        array("uuid" => $call_broadcast_uuid, "domain_uuid" => $domain_uuid)
+    );
+}
+
+/**
+ * Hand leads to the switch, the first call $delay seconds from now, 'concurrent' calls
+ * together and the next group 'spacing' seconds later. $state is the lead_status to
+ * take, $due an extra condition. Returns how many calls were placed.
+ *
+ * Each lead is marked before its call is placed, in one step that also checks that the
+ * campaign still runs. So no number is called twice, and Stop and Pause work even while
+ * a long list is still being placed.
+ */
+function broadcast_place_leads($database, $plan, $state, $due = '', $delay = 3) {
+    $uuid = $plan['call_broadcast_uuid'];
+    broadcast_skip_blocked($database, $uuid, $plan['domain_uuid']);
+    $leads = $database->select(
+        "SELECT call_broadcast_lead_uuid, phone_number FROM v_call_broadcast_leads
+         WHERE call_broadcast_uuid = :uuid AND lead_status = :state $due
+         ORDER BY insert_date, call_broadcast_lead_uuid",
+        array("uuid" => $uuid, "state" => $state), "all"
+    );
+    if (!is_array($leads)) return 0;
+
+    $placed = 0;
+    $group = 0;
+    foreach ($leads as $lead) {
+        // The number goes into the originate command: a lead that is not a plain number is failed, not dialled
+        if (!rest_is_phone_number($lead['phone_number'])) {
+            $database->execute(
+                "UPDATE v_call_broadcast_leads SET lead_status = 'failed', hangup_cause = 'INVALID_NUMBER_FORMAT',
+                 next_retry_at = NULL, update_date = NOW() WHERE call_broadcast_lead_uuid = :lead",
+                array("lead" => $lead['call_broadcast_lead_uuid'])
+            );
+            continue;
+        }
+        $mine = $database->select(
+            "UPDATE v_call_broadcast_leads l
+             SET lead_status = 'calling', attempts = COALESCE(l.attempts, 0) + 1, next_retry_at = NULL, update_date = NOW(),
+                 last_attempt_at = NOW() + make_interval(secs => " . floatval($delay) . ")
+             FROM v_call_broadcasts b
+             WHERE l.call_broadcast_lead_uuid = :lead AND l.lead_status = :state
+               AND b.call_broadcast_uuid = l.call_broadcast_uuid AND b.broadcast_status = 'running'
+             RETURNING l.call_broadcast_lead_uuid",
+            array("lead" => $lead['call_broadcast_lead_uuid'], "state" => $state), "row"
+        );
+        if (empty($mine)) {
+            $row = $database->select("SELECT broadcast_status FROM v_call_broadcasts WHERE call_broadcast_uuid = :uuid",
+                array("uuid" => $uuid), "row");
+            if (empty($row) || $row['broadcast_status'] !== 'running') break;
+            continue;
+        }
+        @event_socket::command(broadcast_call_command($plan, $lead['phone_number'], $delay));
+        $placed++;
+        // Spread calls out based on the concurrent limit
+        if ($plan['concurrent'] > 0 && $plan['spacing'] > 0 && ++$group >= $plan['concurrent']) {
+            $delay += $plan['spacing'];
+            $group = 0;
+        }
+    }
+    return $placed;
+}
+
+/**
+ * Take back the calls whose turn has not come: they are waiting leads again, for Resume.
+ * Cancel them at the switch as well, with broadcast_cancel_calls().
+ */
+function broadcast_take_back($database, $call_broadcast_uuid) {
+    $database->execute(
+        "UPDATE v_call_broadcast_leads
+         SET lead_status = CASE WHEN attempts > 1 THEN 'retry_pending' ELSE 'pending' END,
+             next_retry_at = CASE WHEN attempts > 1 THEN NOW() END,
+             attempts = attempts - 1, last_attempt_at = NULL, update_date = NOW()
+         WHERE call_broadcast_uuid = :uuid AND lead_status = 'calling' AND last_attempt_at > NOW()",
+        array("uuid" => $call_broadcast_uuid)
+    );
+}
+
+/**
+ * Give up the leads that still wait. Never called is 'skipped'; called before without an
+ * answer is filed by how that call ended. A call that is going on keeps its lead, and the
+ * scheduler writes down how it ended.
+ */
+function broadcast_drop_waiting($database, $call_broadcast_uuid) {
+    broadcast_take_back($database, $call_broadcast_uuid);
+    $database->execute(
+        "UPDATE v_call_broadcast_leads
+         SET lead_status = CASE WHEN lead_status = 'pending' THEN 'skipped' ELSE " . BROADCAST_UNANSWERED . " END,
+             hangup_cause = CASE WHEN lead_status = 'pending' THEN 'STOPPED' ELSE hangup_cause END,
+             next_retry_at = NULL, update_date = NOW()
+         WHERE call_broadcast_uuid = :uuid AND lead_status IN ('pending', 'retry_pending')",
+        array("uuid" => $call_broadcast_uuid)
+    );
+}
+
+/** Cancel the calls of a campaign that still wait at the switch. "retry_": placed by a scheduler from before this file. */
+function broadcast_cancel_calls($call_broadcast_uuid) {
+    $result = event_socket::api("sched_del " . $call_broadcast_uuid);
+    event_socket::api("sched_del retry_" . $call_broadcast_uuid);
+    return $result;
+}
+
+/**
+ * Start the campaigns whose time has come. $start is start's do_action(), so the
+ * clock does exactly what the Start button does; $log takes one line of text.
+ *
+ * Due: the scheduled moment was in the last five minutes, so that a minute lost to a
+ * busy server or a restart does not lose the day, and the campaign has not been
+ * started since that moment. One that ran earlier the same day still gets its
+ * scheduled run. A schedule saved after its own time waits for the next one, and a
+ * paused campaign is held.
+ */
+function broadcast_start_due($database, $start, $log) {
+    $due = $database->select(
+        "SELECT b.call_broadcast_uuid, b.domain_uuid, b.broadcast_name, b.broadcast_schedule_type, b.broadcast_last_run
+         FROM v_call_broadcasts b
+         CROSS JOIN (SELECT NOW() AT TIME ZONE 'Asia/Dhaka' AS local) clock
+         CROSS JOIN LATERAL (
+             SELECT (CAST(clock.local AS date) + b.broadcast_schedule_time) AT TIME ZONE 'Asia/Dhaka' AS at
+         ) moment
+         WHERE b.broadcast_schedule_enabled = true
+           AND COALESCE(b.broadcast_status, 'idle') NOT IN ('running', 'paused')
+           AND (b.broadcast_schedule_end_date IS NULL OR b.broadcast_schedule_end_date >= CAST(clock.local AS date))
+           AND CASE b.broadcast_schedule_type
+                   WHEN 'one_time' THEN b.broadcast_schedule_date = CAST(clock.local AS date)
+                   WHEN 'daily' THEN true
+                   WHEN 'weekly' THEN to_char(clock.local, 'dy')
+                       = ANY (string_to_array(replace(lower(b.broadcast_schedule_days), ' ', ''), ','))
+                   ELSE false
+               END
+           AND moment.at <= NOW() AND moment.at > NOW() - INTERVAL '5 minutes'
+           AND (b.broadcast_last_run IS NULL OR b.broadcast_last_run < CAST(moment.at AS timestamp))
+           AND COALESCE(b.update_date, b.insert_date, '-infinity') < moment.at",
+        array(), "all"
+    );
+    if (!is_array($due)) {
+        $log("Could not read the schedules");
+        return 0;
+    }
+
+    $started = 0;
+    foreach ($due as $b) {
+        $uuid = $b['call_broadcast_uuid'];
+
+        // The next run of the scheduler comes a minute later, perhaps while this one is still placing a long
+        // list: whoever moves last_run first has the campaign.
+        $mine = $database->select(
+            "UPDATE v_call_broadcasts SET broadcast_last_run = NOW()
+             WHERE call_broadcast_uuid = :uuid AND broadcast_last_run IS NOT DISTINCT FROM CAST(:was AS timestamp)
+               AND COALESCE(broadcast_status, 'idle') NOT IN ('running', 'paused')
+             RETURNING call_broadcast_uuid",
+            array("uuid" => $uuid, "was" => $b['broadcast_last_run']), "row"
+        );
+        if (empty($mine)) continue;
+
+        $log("Starting broadcast '{$b['broadcast_name']}' ($uuid)");
+        try {
+            $result = $start((object) array("callBroadcastUuid" => $uuid, "domainUuid" => $b['domain_uuid']));
+        } catch (Throwable $e) {
+            $result = array("success" => false, "error" => $e->getMessage());
+        }
+
+        if (!empty($result['success'])) {
+            $started++;
+            $log("Broadcast '{$b['broadcast_name']}' started: " . (isset($result['scheduledCalls'])
+                ? $result['scheduledCalls'] . " calls placed" : $result['message']));
+            if ($b['broadcast_schedule_type'] === 'one_time') {
+                $database->execute("UPDATE v_call_broadcasts SET broadcast_schedule_enabled = false WHERE call_broadcast_uuid = :uuid",
+                    array("uuid" => $uuid));
+            }
+        } else {
+            // Shown as failed in the list. last_run goes back, so the next minutes try again while the campaign is due.
+            $log("Broadcast '{$b['broadcast_name']}' did not start: " . (isset($result['error']) ? $result['error'] : 'unknown'));
+            $database->execute(
+                "UPDATE v_call_broadcasts SET broadcast_status = 'failed', broadcast_last_run = CAST(:was AS timestamp)
+                 WHERE call_broadcast_uuid = :uuid",
+                array("uuid" => $uuid, "was" => $b['broadcast_last_run'])
+            );
+        }
+    }
+    return $started;
+}
+
+/**
+ * Write down how the campaign's calls ended. Returns how many have.
+ *
+ * A call leaves two records: the leg to the customer, with their number as the
+ * destination, and, once answered, the leg to the queue, menu or recording, with
+ * their number as the caller. Only records from this attempt on count. It used to be
+ * any record of the last 24 hours, so an earlier run, the attempt before, or the
+ * customer's own call to the company settled a call that had not been made yet: the
+ * report showed the wrong talk time and the number was not called again.
+ */
+function broadcast_sync_leads($database, $broadcast) {
+    $status = isset($broadcast['broadcast_status']) ? $broadcast['broadcast_status'] : '';
+    $may_retry = isset($broadcast['broadcast_retry_enabled']) && $broadcast['broadcast_retry_enabled'] === 'true'
+        && intval($broadcast['broadcast_retry_max']) > 0 && in_array($status, array('running', 'paused'), true);
+    $causes = isset($broadcast['broadcast_retry_causes']) ? $broadcast['broadcast_retry_causes'] : '';
+    // The scheduler comes by once a minute. A shorter wait would also let the record of the attempt before count twice.
+    $interval = isset($broadcast['broadcast_retry_interval']) ? max(60, intval($broadcast['broadcast_retry_interval'])) : 300;
+
+    // A call to the same number weeks later is not this one
+    $late = "make_interval(secs => " . BROADCAST_OVERDUE . ")";
+
+    $ended = $database->select(
+        "WITH placed AS (
+             SELECT call_broadcast_lead_uuid, phone_number, attempts, max_attempts, last_attempt_at
+             FROM v_call_broadcast_leads
+             WHERE call_broadcast_uuid = :uuid AND lead_status = 'calling' AND last_attempt_at <= NOW()
+         ), ended AS (
+             SELECT xml_cdr_uuid, direction, caller_id_number, destination_number, hangup_cause, billsec, duration, start_stamp
+             FROM v_xml_cdr
+             WHERE domain_uuid = :domain_uuid
+               AND start_stamp >= (SELECT MIN(last_attempt_at) - INTERVAL '10 seconds' FROM placed)
+               AND start_stamp < (SELECT MAX(last_attempt_at) + $late FROM placed)
+         ), hit AS (
+             SELECT p.*, r.xml_cdr_uuid, r.hangup_cause, r.billsec, r.duration, r.start_stamp
+             FROM placed p JOIN ended r ON r.destination_number = p.phone_number
+             WHERE r.start_stamp >= p.last_attempt_at - INTERVAL '10 seconds' AND r.start_stamp < p.last_attempt_at + $late
+             UNION ALL
+             SELECT p.*, r.xml_cdr_uuid, r.hangup_cause, r.billsec, r.duration, r.start_stamp
+             FROM placed p JOIN ended r ON r.caller_id_number = p.phone_number
+             WHERE r.start_stamp >= p.last_attempt_at - INTERVAL '10 seconds' AND r.start_stamp < p.last_attempt_at + $late
+               AND r.direction IS DISTINCT FROM 'inbound'
+         )
+         SELECT DISTINCT ON (call_broadcast_lead_uuid)
+                call_broadcast_lead_uuid, attempts, max_attempts, xml_cdr_uuid, hangup_cause, billsec, duration,
+                " . BROADCAST_UNANSWERED . " AS unanswered,
+                CASE WHEN last_attempt_at < LOCALTIMESTAMP - make_interval(secs => " . BROADCAST_OVERDUE . ") THEN 1 ELSE 0 END AS overdue
+         FROM hit
+         ORDER BY call_broadcast_lead_uuid, billsec DESC NULLS LAST, start_stamp DESC",
+        array("uuid" => $broadcast['call_broadcast_uuid'], "domain_uuid" => $broadcast['domain_uuid']), "all"
+    );
+    if (!is_array($ended)) return 0;
+
+    $synced = 0;
+    foreach ($ended as $lead) {
+        $cause = $lead['hangup_cause'];
+        if (intval($lead['billsec']) > 0) {
+            $result = 'answered';
+        } elseif ($may_retry && !intval($lead['overdue']) && intval($lead['attempts']) < intval($lead['max_attempts'])
+                  && broadcast_retry_cause($cause, $causes)) {
+            $result = 'retry_pending';
+        } else {
+            $result = $lead['unanswered'];
+        }
+        // attempts as it was read: a call placed in the meantime keeps its own state
+        $done = $database->select(
+            "UPDATE v_call_broadcast_leads
+             SET lead_status = :result, hangup_cause = :hangup, billsec = :billsec, call_duration = :duration, xml_cdr_uuid = :cdr,
+                 next_retry_at = " . ($result === 'retry_pending' ? "NOW() + make_interval(secs => $interval)" : "NULL") . ",
+                 update_date = NOW()
+             WHERE call_broadcast_lead_uuid = :lead AND lead_status = 'calling' AND attempts = :attempts
+             RETURNING call_broadcast_lead_uuid",
+            array("result" => $result, "hangup" => $cause, "billsec" => intval($lead['billsec']),
+                  "duration" => intval($lead['duration']), "cdr" => $lead['xml_cdr_uuid'],
+                  "lead" => $lead['call_broadcast_lead_uuid'], "attempts" => $lead['attempts']),
+            "row"
+        );
+        if (!empty($done)) $synced++;
+    }
+    return $synced;
+}
+
+/** FreeSWITCH can be reached: array('error' => ...) otherwise, before anything is marked as being called. */
+function broadcast_switch_error() {
+    $esl = class_exists('event_socket') ? @event_socket::create() : null;
+    if (!$esl || (method_exists($esl, 'is_connected') && !$esl->is_connected())) {
+        return array("error" => "Failed to connect to Event Socket - FreeSWITCH may not be running");
+    }
+    return null;
+}
+
+/**
+ * Call the numbers again whose wait is over. Returns how many, or array('error' => ...).
+ *
+ * Only while the campaign runs: Pause holds the retries back, Stop ends them. After an
+ * outage nobody expects a call that was due hours ago, so those are left out, unless
+ * the campaign was resumed just now.
+ */
+function broadcast_place_retries($database, $broadcast, $domain_name) {
+    $uuid = $broadcast['call_broadcast_uuid'];
+    $due = "AND next_retry_at <= NOW()
+            AND (next_retry_at > LOCALTIMESTAMP - make_interval(secs => " . BROADCAST_OVERDUE . ")
+                 OR EXISTS (SELECT 1 FROM v_call_broadcasts b WHERE b.call_broadcast_uuid = v_call_broadcast_leads.call_broadcast_uuid
+                            AND b.update_date > NOW() - INTERVAL '10 minutes'))";
+    $row = $database->select("SELECT COUNT(*) AS due FROM v_call_broadcast_leads
+        WHERE call_broadcast_uuid = :uuid AND lead_status = 'retry_pending' $due", array("uuid" => $uuid), "row");
+    if (empty($row) || intval($row['due']) === 0) return 0;
+
+    $plan = broadcast_call_plan($database, $broadcast, $broadcast['domain_uuid'], $domain_name);
+    if (isset($plan['error'])) return $plan;
+    $error = broadcast_switch_error();
+    if ($error !== null) return $error;
+    return broadcast_place_leads($database, $plan, 'retry_pending', $due);
+}
+
+/**
+ * Close what will not move any more. Returns true when this finished the campaign.
+ *
+ * A power campaign places its whole list at the start, and nothing used to end it: it
+ * stayed "running", and a daily or weekly schedule, which waits for the run before it
+ * to end, ran once and never again.
+ */
+function broadcast_close_finished($database, $broadcast) {
+    $uuid = $broadcast['call_broadcast_uuid'];
+    $since = "LOCALTIMESTAMP - make_interval(secs => " . BROADCAST_OVERDUE . ")";
+
+    // No call took place, or its record was lost (FreeSWITCH restarted, for one)
+    $database->execute(
+        "UPDATE v_call_broadcast_leads SET lead_status = 'failed', hangup_cause = 'NO_CALL_RECORD', update_date = NOW()
+         WHERE call_broadcast_uuid = :uuid AND lead_status = 'calling' AND last_attempt_at < $since",
+        array("uuid" => $uuid)
+    );
+    if (!isset($broadcast['broadcast_status']) || $broadcast['broadcast_status'] !== 'running') return false;
+
+    // Retries nobody expects any more, and numbers that were never placed. update_date: resuming places them now.
+    $database->execute(
+        "UPDATE v_call_broadcast_leads l
+         SET lead_status = CASE WHEN l.lead_status = 'pending' THEN 'failed' ELSE " . BROADCAST_UNANSWERED . " END,
+             hangup_cause = CASE WHEN l.lead_status = 'pending' THEN 'NO_CALL_RECORD' ELSE l.hangup_cause END,
+             next_retry_at = NULL, update_date = NOW()
+         FROM v_call_broadcasts b
+         WHERE l.call_broadcast_uuid = :uuid AND b.call_broadcast_uuid = l.call_broadcast_uuid
+           AND COALESCE(b.update_date, '-infinity') < NOW() - make_interval(secs => " . BROADCAST_OVERDUE . ")
+           AND ((l.lead_status = 'retry_pending' AND l.next_retry_at < $since)
+                OR (l.lead_status = 'pending' AND b.broadcast_last_run < $since))",
+        array("uuid" => $uuid)
+    );
+
+    // Two minutes: start marks the campaign running before it touches the leads of the run before.
+    // update_date stays as it is: it says when somebody last changed the campaign, and the schedule goes by that.
+    $done = $database->select(
+        "UPDATE v_call_broadcasts b SET broadcast_status = 'completed'
+         WHERE b.call_broadcast_uuid = :uuid AND b.broadcast_status = 'running'
+           AND b.broadcast_last_run < LOCALTIMESTAMP - INTERVAL '2 minutes'
+           AND EXISTS (SELECT 1 FROM v_call_broadcast_leads l WHERE l.call_broadcast_uuid = b.call_broadcast_uuid)
+           AND NOT EXISTS (SELECT 1 FROM v_call_broadcast_leads l WHERE l.call_broadcast_uuid = b.call_broadcast_uuid
+                           AND l.lead_status IN ('pending', 'calling', 'retry_pending'))
+         RETURNING b.call_broadcast_uuid",
+        array("uuid" => $uuid), "row"
+    );
+    return !empty($done);
+}
+
+/**
+ * Results, retries and closing, every minute, for each campaign with something open.
+ * A running predictive campaign is left out: the dialer does all three for it.
+ * $log takes one line of text.
+ */
+function broadcast_follow_up($database, $log) {
+    $open = $database->select(
+        "SELECT b.*, d.domain_name FROM v_call_broadcasts b JOIN v_domains d ON d.domain_uuid = b.domain_uuid
+         WHERE NOT (COALESCE(b.broadcast_status, 'idle') = 'running' AND COALESCE(b.broadcast_pacing_mode, 'power') = 'predictive')
+           AND (b.broadcast_status = 'running' OR EXISTS (SELECT 1 FROM v_call_broadcast_leads l
+                WHERE l.call_broadcast_uuid = b.call_broadcast_uuid AND l.lead_status = 'calling'))",
+        array(), "all"
+    );
+    if (!is_array($open)) {
+        $log("Could not read the open campaigns");
+        return;
+    }
+    foreach ($open as $b) {
+        try {
+            $ended = broadcast_sync_leads($database, $b);
+            $again = 0;
+            if ($b['broadcast_status'] === 'running' && $b['broadcast_retry_enabled'] === 'true') {
+                $again = broadcast_place_retries($database, $b, $b['domain_name']);
+            }
+            $completed = broadcast_close_finished($database, $b);
+        } catch (Throwable $e) {
+            $log("Broadcast '{$b['broadcast_name']}' ({$b['call_broadcast_uuid']}): " . $e->getMessage());
+            continue;
+        }
+        if ($ended || $again || $completed) {
+            $log("Broadcast '{$b['broadcast_name']}' ({$b['call_broadcast_uuid']}): $ended calls ended, "
+                . (is_array($again) ? "retry failed: {$again['error']}" : "$again called again") . ($completed ? ", completed" : ""));
+        }
+    }
+}

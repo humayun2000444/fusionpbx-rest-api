@@ -117,6 +117,11 @@ function do_action($body) {
                 }
             }
 
+            // A number column: no country code is NULL, not ''
+            if ($db_field === 'call_block_country_code' && $value === '') {
+                $value = null;
+            }
+
             // Avoid duplicates
             if (!in_array("{$db_field} = :{$db_field}", $update_fields)) {
                 $update_fields[] = "{$db_field} = :{$db_field}";
@@ -138,13 +143,9 @@ function do_action($body) {
     $sql = "UPDATE v_call_block SET " . implode(", ", $update_fields) .
            " WHERE call_block_uuid = :call_block_uuid AND domain_uuid = :domain_uuid";
 
-    try {
-        $database->execute($sql, $parameters);
-    } catch (Exception $e) {
-        return array(
-            "success" => false,
-            "error" => "Failed to update call block: " . $e->getMessage()
-        );
+    // false, not an exception, is how the database class says no
+    if ($database->execute($sql, $parameters) === false) {
+        return array("success" => false, "error" => "Failed to update call block");
     }
 
     return array(

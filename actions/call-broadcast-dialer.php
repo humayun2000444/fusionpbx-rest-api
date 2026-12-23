@@ -21,6 +21,7 @@ $document_root = '/var/www/fusionpbx';
 require_once $document_root . '/resources/require.php';
 require_once $document_root . '/resources/classes/database.php';
 require_once dirname(__DIR__) . '/lib/input_validation.php';
+require_once dirname(__DIR__) . '/lib/call_broadcast.php';
 
 date_default_timezone_set('Asia/Dhaka');
 
@@ -323,57 +324,6 @@ function adjust_dial_ratio($current_ratio, $abandon_rate, $max_abandon_rate, $ba
     return $current_ratio;
 }
 
-// Broadcast values end up in the originate command that places each call:
-// the destination as the extension to dial (for 'playback', a file name in a
-// variable), the rest as variables in a {^^:name='value':...} list.
-// FreeSWITCH's originate strips those single quotes BEFORE it splits the list
-// on ':', so the quoting does not protect a ':' - free text holding one could
-// add a variable such as execute_on_answer. Hence the ':' checks on top of
-// the shared validators (2026-12 incident). Defined in each call-broadcast
-// file that needs them: those files are loaded independently.
-if (!function_exists('broadcast_destination_ok')) {
-    /** A recording file name for a 'playback' broadcast, otherwise an extension, optionally "<extension> XML <context>". */
-    function broadcast_destination_ok($type, $data) {
-        if ($type === 'playback') return rest_is_quotable_text($data, 255) && strpos($data, ':') === false;
-        return preg_match('/\A(\S+)(?: +XML +(\S+))?\z/', (string) rest_str($data), $m) === 1
-            && rest_is_extension($m[1]) && (empty($m[2]) || rest_is_context($m[2]));
-    }
-}
-
-if (!function_exists('broadcast_field_error')) {
-    /**
-     * The 400 reply for the first value in $b that may not go into that command,
-     * or null. $b holds v_call_broadcasts columns, plus the domain_name /
-     * toll_allow a caller resolved for the command. Empty values are skipped:
-     * the callers use defaults for those.
-     */
-    function broadcast_field_error($b) {
-        $v = function ($k) use ($b) { return isset($b[$k]) && $b[$k] !== '' ? $b[$k] : null; };
-        $type = trim((string) rest_str($v('broadcast_destination_type')));
-        if (($x = $v('broadcast_caller_id_name')) !== null && !(rest_is_caller_id_name($x) && strpos($x, ':') === false)) {
-            return rest_invalid('broadcast_caller_id_name', 'printable text without quotes, brackets, commas or colons');
-        }
-        if (($x = $v('broadcast_caller_id_number')) !== null && !rest_is_caller_id_number_list($x)) {
-            return rest_invalid('broadcast_caller_id_number', 'comma-separated numbers, digits optionally led by +');
-        }
-        if (($x = $v('broadcast_destination_data')) !== null && !broadcast_destination_ok($type, $x)) {
-            return rest_invalid('broadcast_destination_data', $type === 'playback'
-                ? 'a recording file name without quotes, brackets or colons' : 'an extension, or "<extension> XML <context>"');
-        }
-        if (($x = $v('broadcast_accountcode')) !== null && !(rest_is_quotable_text($x, 255) && strpos($x, ':') === false)) {
-            return rest_invalid('broadcast_accountcode', 'printable text without quotes, brackets or colons');
-        }
-        foreach (array('broadcast_toll_allow', 'toll_allow') as $k) {
-            if (($x = $v($k)) !== null && !rest_is_toll_allow($x)) return rest_invalid($k, 'letters, digits, spaces and . _ : , - only');
-        }
-        foreach (array('call_broadcast_uuid', 'domain_uuid') as $k) {
-            if (($x = $v($k)) !== null && !rest_is_uuid($x)) return rest_invalid($k, 'not a UUID');
-        }
-        if (($x = $v('domain_name')) !== null && !rest_is_domain_name($x)) return rest_invalid('domain_name', 'not a domain name');
-        return null;
-    }
-}
-
 // ==================== MAIN LOOP ====================
 
 dialer_log("Predictive dialer engine started (PID: " . getmypid() . ")");
@@ -492,12 +442,18 @@ while ($running) {
             continue;
         }
 
-        // 5. Get pending leads
+        // 5. Get pending leads, without the numbers that must not be called
+        broadcast_skip_blocked($database, $uuid, $domain_uuid);
         $leads = get_pending_leads($database, $uuid, $calls_to_make);
 
         if (empty($leads)) {
             // No more leads - check if any still calling
-            if ($active_calls == 0) {
+            // a retry that waits for its time is not finished
+            $retries = $database->select(
+                "SELECT COUNT(*) AS cnt FROM v_call_broadcast_leads WHERE call_broadcast_uuid = :uuid AND lead_status = 'retry_pending'",
+                array("uuid" => $uuid), "row"
+            );
+            if ($active_calls == 0 && $retries && intval($retries['cnt']) === 0) {
                 dialer_log("[$name] No pending leads and no active calls. Marking as completed.");
                 $database->execute(
                     "UPDATE v_call_broadcasts SET broadcast_status = 'completed', update_date = NOW() WHERE call_broadcast_uuid = :uuid",
@@ -556,8 +512,7 @@ function sync_cdr_for_predictive($database, $broadcasts) {
         $retry_enabled = isset($broadcast['broadcast_retry_enabled']) && $broadcast['broadcast_retry_enabled'] === 'true';
         $retry_max = intval($broadcast['broadcast_retry_max'] ?? 0);
         $retry_interval = intval($broadcast['broadcast_retry_interval'] ?? 300);
-        $retry_causes_str = $broadcast['broadcast_retry_causes'] ?? 'NO_ANSWER,USER_BUSY';
-        $retry_causes = array_map('trim', explode(',', $retry_causes_str));
+        $retry_causes = $broadcast['broadcast_retry_causes'] ?? '';
         $max_attempts = $retry_enabled ? ($retry_max + 1) : 1;
 
         // Get leads in 'calling' state older than 30 seconds
@@ -572,15 +527,17 @@ function sync_cdr_for_predictive($database, $broadcasts) {
 
         foreach ($calling as $lead) {
             // Match the OUTBOUND leg CDR: direction='outbound', destination=phone
-            // This is the actual call to the customer, not the loopback/queue legs
+            // This is the actual call to the customer, not the loopback/queue legs. Only from this attempt on:
+            // the record of the attempt before would settle the one going on now.
             $cdr = $database->select(
-                "SELECT xml_cdr_uuid, hangup_cause, billsec, duration FROM v_xml_cdr
+                "SELECT xml_cdr_uuid, hangup_cause, billsec, duration, " . BROADCAST_UNANSWERED . " AS unanswered FROM v_xml_cdr
                  WHERE domain_uuid = :domain
                  AND direction = 'outbound'
                  AND destination_number = :phone
-                 AND start_stamp >= (NOW() - INTERVAL '10 minutes')
+                 AND start_stamp >= (SELECT last_attempt_at - INTERVAL '10 seconds' FROM v_call_broadcast_leads
+                                     WHERE call_broadcast_lead_uuid = :lead)
                  ORDER BY start_stamp DESC LIMIT 1",
-                array("domain" => $domain_uuid, "phone" => $lead['phone_number']),
+                array("domain" => $domain_uuid, "phone" => $lead['phone_number'], "lead" => $lead['call_broadcast_lead_uuid']),
                 "row"
             );
 
@@ -592,7 +549,9 @@ function sync_cdr_for_predictive($database, $broadcasts) {
                      FROM v_call_broadcast_leads WHERE call_broadcast_lead_uuid = :uuid AND last_attempt_at IS NOT NULL",
                     array("uuid" => $lead['call_broadcast_lead_uuid']), "row"
                 );
-                if ($stuck_check && floatval($stuck_check['stuck_minutes']) > 5) {
+                // A conversation has no record before it ends: it is not stuck while its call is up
+                if ($stuck_check && floatval($stuck_check['stuck_minutes']) > 5
+                    && (empty($lead['call_uuid']) || trim((string) @event_socket::api("uuid_exists " . $lead['call_uuid'])) !== 'true')) {
                     $stuck_minutes = round(floatval($stuck_check['stuck_minutes']));
                     dialer_log("[CDR sync] {$lead['phone_number']} stuck in calling for {$stuck_minutes} min with no CDR. Marking failed.");
                     $database->execute(
@@ -606,18 +565,14 @@ function sync_cdr_for_predictive($database, $broadcasts) {
 
             $hangup = $cdr['hangup_cause'];
             $billsec = intval($cdr['billsec']);
-            $is_answered = ($billsec > 0 && $hangup === 'NORMAL_CLEARING');
-            $is_retryable = in_array($hangup, $retry_causes) ||
-                            ($hangup === 'NORMAL_CLEARING' && $billsec == 0);
+            $is_answered = $billsec > 0;
 
             if ($is_answered) {
                 $status = 'answered';
-            } elseif ($is_retryable && $retry_enabled && intval($lead['attempts']) < $max_attempts) {
+            } elseif ($retry_enabled && intval($lead['attempts']) < $max_attempts && broadcast_retry_cause($hangup, $retry_causes)) {
                 $status = 'retry_pending';
-            } elseif ($is_retryable) {
-                $status = 'skipped';
             } else {
-                $status = 'failed';
+                $status = $cdr['unanswered'];
             }
 
             $next_retry = ($status === 'retry_pending') ? "NOW() + INTERVAL '$retry_interval seconds'" : "NULL";
@@ -636,38 +591,4 @@ function sync_cdr_for_predictive($database, $broadcasts) {
             );
         }
     }
-}
-
-/**
- * What a broadcast call should present as its dialling permission.
- *
- * An outbound route may gate on ${toll_allow} - every BTCL domain does:
- *
- *     <condition field="${toll_allow}" expression="domestic"/>
- *
- * A registered phone passes that because FreeSWITCH stamps the extension's
- * directory variables onto its channel. The dialler originates a LOOPBACK, so
- * there is no user, no directory lookup and no toll_allow at all - and the call
- * then matches no outbound route, dying with 0s PDD and "No Answer" before an
- * INVITE is ever sent. FusionPBX's own toll_allow_refresh cannot rescue it
- * either: that looks the value up by CALLER extension, and the dialler sets the
- * caller id to the DESTINATION number so the queue shows who is being called.
- *
- * Campaign value wins; otherwise the `call_broadcast.default_toll_allow`
- * setting, otherwise 'domestic'. Deliberately not the full
- * local:domestic:international - a campaign is authorised by whoever created
- * it, but it should not silently acquire international dialling.
- *
- * Inert where no route reads the variable, which is the case on CCL.
- */
-function broadcast_default_toll_allow($database) {
-    $row = $database->select(
-        "SELECT default_setting_value FROM v_default_settings "
-        ."WHERE default_setting_category = 'call_broadcast' "
-        ."AND default_setting_subcategory = 'default_toll_allow' "
-        ."AND default_setting_enabled = 'true' LIMIT 1",
-        array(), "row"
-    );
-    $value = !empty($row['default_setting_value']) ? trim($row['default_setting_value']) : '';
-    return $value !== '' ? $value : 'domestic';
 }

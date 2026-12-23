@@ -1,5 +1,7 @@
 <?php
 
+require_once dirname(__DIR__) . '/lib/call_broadcast.php';
+
 $required_params = array("callBroadcastUuid");
 
 function do_action($body) {
@@ -25,7 +27,7 @@ function do_action($body) {
 
     // Get summary counts
     $summary_sql = "SELECT lead_status, COUNT(*) as count
-                    FROM v_call_broadcast_leads
+                    FROM " . broadcast_leads_now() . "
                     WHERE call_broadcast_uuid = :broadcast_uuid AND domain_uuid = :domain_uuid
                     GROUP BY lead_status";
     $summary = $database->select($summary_sql, array(
@@ -48,8 +50,8 @@ function do_action($body) {
     // Get leads with optional filter
     $sql = "SELECT call_broadcast_lead_uuid, phone_number, lead_status, hangup_cause,
                    attempts, max_attempts, next_retry_at, last_attempt_at,
-                   call_duration, billsec, insert_date, update_date
-            FROM v_call_broadcast_leads
+                   call_duration, billsec, call_uuid, insert_date, update_date
+            FROM " . broadcast_leads_now() . "
             WHERE call_broadcast_uuid = :broadcast_uuid AND domain_uuid = :domain_uuid";
     $params = array(
         "broadcast_uuid" => $call_broadcast_uuid,

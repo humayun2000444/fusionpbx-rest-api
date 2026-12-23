@@ -1,5 +1,7 @@
 <?php
 
+require_once dirname(__DIR__) . '/lib/call_broadcast.php';
+
 $required_params = array("callBroadcastUuid");
 
 function do_action($body) {
@@ -37,25 +39,28 @@ function do_action($body) {
         );
     }
 
-    // Create event socket connection
-    $fp = event_socket::create();
-
-    if (!$fp) {
-        return array(
-            "success" => false,
-            "error" => "Failed to connect to Event Socket"
-        );
+    $switch_error = broadcast_switch_error();
+    if ($switch_error !== null) {
+        return array("success" => false) + $switch_error;
     }
 
-    // Cancel all scheduled calls for this broadcast
-    $cmd = "sched_del " . $call_broadcast_uuid;
-    $result = event_socket::api($cmd);
+    // The status first: nothing is placed for a campaign that is not running, neither by a start that is still
+    // working through a long list, nor by the scheduler's retries, nor by the predictive dialer.
+    $database->execute(
+        "UPDATE v_call_broadcasts SET broadcast_status = 'stopped', update_date = NOW()
+         WHERE call_broadcast_uuid = :call_broadcast_uuid AND domain_uuid = :domain_uuid",
+        array("call_broadcast_uuid" => $call_broadcast_uuid, "domain_uuid" => $db_domain_uuid)
+    );
+    $result = broadcast_cancel_calls($call_broadcast_uuid);
+    broadcast_drop_waiting($database, $call_broadcast_uuid);
+    broadcast_cancel_calls($call_broadcast_uuid); // one that was being placed at that very moment
 
     return array(
         "success" => true,
         "message" => "Broadcast stopped successfully",
         "callBroadcastUuid" => $call_broadcast_uuid,
         "broadcastName" => $broadcast['broadcast_name'],
-        "eslResult" => trim($result)
+        "status" => "stopped",
+        "eslResult" => trim((string) $result)
     );
 }
