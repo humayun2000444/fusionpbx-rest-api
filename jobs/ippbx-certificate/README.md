@@ -59,5 +59,4 @@ certificate has ended.
 
 ## Not covered
 
-`siptrunk.alaapcloud.gov.bd` has its own certificate, which ends 2027-03-01 and is
-not renewed by anything either.
+`siptrunk.alaapcloud.gov.bd` has its own certificate: see `jobs/siptrunk-certificate`.
