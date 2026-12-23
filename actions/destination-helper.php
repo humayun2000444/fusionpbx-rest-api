@@ -225,3 +225,66 @@ if (!function_exists('destination_record_xml')) {
 		return $xml;
 	}
 }
+
+if (!function_exists('destination_target_error')) {
+	/**
+	 * Why a route may not send its calls to this target, or null when it may.
+	 *
+	 * Refuses a target that nothing in the domain answers to. Such a route looks
+	 * fine in every list while its callers reach nobody. There were 11 of them on
+	 * BTCL on 2026-12-23; at least 5 had been right until the extension was given
+	 * another number. The GUI's list offers only what exists.
+	 *
+	 * Only looks at what is certainly meant as a number inside this PBX: 1 to 7
+	 * digits, or a list such as "1001,1002", which FreeSWITCH takes for one strange
+	 * number. Everything else passes: names, feature codes (*98, *991001), outside
+	 * numbers, and transfers into another domain or context.
+	 */
+	function destination_target_error($app, $data, $domain_uuid, $domain_name) {
+		if ($app !== 'transfer') { return null; }
+		$data = trim((string) $data);
+		// ${domain_name} is this domain: the portal's edit form sends "1001 XML ${domain_name}".
+		if (preg_match('/\sXML\s+(\S+)/i', $data, $m) && $m[1] !== '${domain_name}'
+			&& strcasecmp($m[1], (string) $domain_name) !== 0) { return null; }
+		$words = preg_split('/\s+/', $data);
+		$target = $words[0];
+		$is_list = preg_match('/^\d+(,\d*)+$/', $target) === 1;
+		if (!$is_list && preg_match('/^\d{1,7}$/', $target) !== 1) { return null; }
+
+		// An extension, or anything with a number of its own: ring group, IVR,
+		// queue, conference, time condition. A disabled one is there, so it passes.
+		$database = new database;
+		$n = $database->select(
+			"SELECT (SELECT count(*) FROM v_extensions "
+			."WHERE domain_uuid = :d1 AND (extension = :t1 OR number_alias = :t2)) "
+			."+ (SELECT count(*) FROM v_dialplans "
+			."WHERE domain_uuid = :d2 AND dialplan_number = :t3 AND dialplan_context <> 'public')",
+			array("d1" => $domain_uuid, "t1" => $target, "t2" => $target, "d2" => $domain_uuid, "t3" => $target),
+			"column"
+		);
+		// No answer from the database: never block on a failed lookup.
+		if (!is_numeric($n) || (int) $n > 0) { return null; }
+
+		// A dialplan without a number of its own can take it by its pattern: an
+		// outbound route for a short code, or one made by hand. Those that only set
+		// variables (call_direction-outbound takes every 3 to 5 digits) do not count.
+		$rows = $database->select(
+			"SELECT DISTINCT c.dialplan_detail_data AS pattern FROM v_dialplans p "
+			."JOIN v_dialplan_details c ON c.dialplan_uuid = p.dialplan_uuid "
+			."WHERE (p.domain_uuid = :domain_uuid OR p.domain_uuid IS NULL) "
+			."AND p.dialplan_context <> 'public' AND p.dialplan_enabled::text IN ('true', 't') "
+			."AND c.dialplan_detail_tag = 'condition' AND c.dialplan_detail_type = 'destination_number' "
+			."AND EXISTS (SELECT 1 FROM v_dialplan_details a WHERE a.dialplan_uuid = p.dialplan_uuid "
+			."AND a.dialplan_detail_tag = 'action' AND a.dialplan_detail_type NOT IN ('set', 'export', 'unset'))",
+			array("domain_uuid" => $domain_uuid), "all"
+		);
+		foreach ((is_array($rows) ? $rows : array()) as $row) {
+			$pattern = (string) $row['pattern'];
+			if ($pattern !== '' && @preg_match('~' . str_replace('~', '\~', $pattern) . '~', $target) === 1) { return null; }
+		}
+
+		return $is_list
+			? $target . " is not one number in this PBX. To ring several extensions, make a ring group and choose that."
+			: $target . " does not exist in this PBX. Choose an extension, ring group, IVR or queue that exists.";
+	}
+}

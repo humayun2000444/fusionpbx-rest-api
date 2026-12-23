@@ -83,6 +83,15 @@ function do_action($body) {
     // Get enabled status
     $destination_enabled = isset($body->destination_enabled) ? $body->destination_enabled : "true";
 
+    // A route to a number that does not exist rings nobody. A disabled one may wait
+    // for its extension to be made.
+    if (destination_is_true($destination_enabled)) {
+        $target_error = destination_target_error($dest_app, $destination_data, $dest_domain_uuid, $domain_name);
+        if ($target_error !== null) {
+            return array("error" => $target_error, "code" => 400);
+        }
+    }
+
     // Generate UUIDs
     $destination_uuid = uuid();
     $dialplan_uuid = uuid();

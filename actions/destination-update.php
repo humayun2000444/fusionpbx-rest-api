@@ -127,6 +127,14 @@ function do_action($body) {
         if ($action_error !== null) {
             return rest_invalid("destination_app/destination_data", $action_error);
         }
+        // A route to a number that does not exist rings nobody. Switching such a
+        // route off must stay possible.
+        if (destination_is_true(isset($body->destination_enabled) ? $body->destination_enabled : $destination['destination_enabled'])) {
+            $target_error = destination_target_error($app, $data, $destination['domain_uuid'], $destination['domain_name']);
+            if ($target_error !== null) {
+                return array("error" => $target_error, "code" => 400);
+            }
+        }
         $destination_actions = array(
             array(
                 "destination_app" => $app,
