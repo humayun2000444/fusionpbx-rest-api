@@ -5,7 +5,8 @@
 #   rollback.sh BACKUP_DIR     the directory install.sh printed as "backup:"
 #
 # Recordings that were copied or completed meanwhile stay. Recordings the
-# cleanup has deleted do not come back.
+# cleanup has deleted do not come back into the PBX; those that install.sh set
+# aside stay in their folder.
 set -euo pipefail
 
 BIN=/usr/local/bin
@@ -24,3 +25,6 @@ else
 fi
 if [ -e "$B/cron-added" ] && [ -e "$CRON" ]; then mv "$CRON" "$B/recordings-cleanup.cron.removed"; fi
 echo "Done: the scripts from $B are back."
+if [ -f "$B/set-aside" ] && [ -d "$(cat "$B/set-aside")" ]; then
+    echo "The old recordings that were set aside are still in $(cat "$B/set-aside")"
+fi

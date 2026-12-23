@@ -30,6 +30,9 @@ sync_() { SYNC_RSH=/tmp/recsync-test/bin/fake-ssh SYNC_PEER=peer SYNC_DIR=$PWD/m
 audio() { head -c "$2" /dev/urandom > "$1"; }          # file bytes
 sum() { md5sum < "$1" 2>/dev/null | cut -c1-12; }
 days() { date -d "-$1 days" '+%F %T'; }
+# what goes on the 1st of this month: everything from before this date
+cut=$(date -d "$(date +%Y-%m-01) 95 days ago" +%F)
+just_before="$(date -d "$cut 1 day ago" +%F) 23:59:58"; just_after="$cut 00:00:02"
 
 echo "--- sync"
 audio "peer/$NEW/new.wav" 90000;  chmod 660 "peer/$NEW/new.wav"; touch -d "$(days 2)" "peer/$NEW/new.wav"
@@ -43,8 +46,9 @@ touch -d '2026-12-23 08:38:13.748' "mine/$NEW/same-second.wav"; touch -d '2026-1
 audio "mine/$NEW/later.wav" 90000; audio "peer/$NEW/later.wav" 50000; touch -d "$(days 3)" "mine/$NEW/later.wav"; touch -d "$(days 1)" "peer/$NEW/later.wav"
 # same length, other time
 audio "mine/$NEW/equal.wav" 44; audio "peer/$NEW/equal.wav" 44; touch -d "$(days 3)" "mine/$NEW/equal.wav"
-# older than 90 days: a call recording and an uploaded greeting
-audio "peer/$OLD/old.wav" 90000; touch -d "$(days 100)" "peer/$OLD/old.wav"
+# from before the date, from just after it (well over 90 days old), and an old uploaded greeting
+audio "peer/$OLD/old.wav" 90000; touch -d "$just_before" "peer/$OLD/old.wav"
+audio "peer/$OLD/edge.wav" 90000; touch -d "$just_after" "peer/$OLD/edge.wav"
 audio "peer/$D/greeting-old.wav" 7000; touch -d "$(days 300)" "peer/$D/greeting-old.wav"
 # a greeting replaced here by a shorter one; the other node still has the longer one
 audio "mine/$D/greeting.wav" 5000; audio "peer/$D/greeting.wav" 9000; touch -d "$(days 30)" "peer/$D/greeting.wav"
@@ -59,7 +63,7 @@ audio peer-sounds/en/prompt.wav 3000
 b1=$(sum "mine/$NEW/same-second.wav"); b2=$(sum "mine/$NEW/later.wav"); b3=$(sum "mine/$NEW/equal.wav"); b4=$(sum "mine/$D/greeting.wav")
 
 sync_ --dry-run > dry.txt; ok "dry run copies nothing" "$(ls "mine/$NEW" | wc -l)" 4
-ok "dry run counts" "$(grep -c '7 missing file(s), 1 call recording(s) cut short here' dry.txt)" 1
+ok "dry run counts" "$(grep -c '8 missing file(s), 1 call recording(s) cut short here' dry.txt)" 1
 sync_; ok "exit code tells that a folder could not be read" $? 1
 ok "missing recording copied" "$(sum "mine/$NEW/new.wav")" "$(sum "peer/$NEW/new.wav")"
 ok "its mode is kept" "$(stat -c %a "mine/$NEW/new.wav")" 660
@@ -68,7 +72,8 @@ ok "cut-short recording completed" "$(sum "mine/$NEW/short.wav")" "$(sum "peer/$
 ok "complete one kept: same second over there" "$(sum "mine/$NEW/same-second.wav")" "$b1"
 ok "complete one kept: later time over there" "$(sum "mine/$NEW/later.wav")" "$b2"
 ok "same length left alone" "$(sum "mine/$NEW/equal.wav")" "$b3"
-ok "recording over 90 days not brought back" "$([ -e "mine/$OLD/old.wav" ] && echo there || echo no)" no
+ok "recording that the cleanup deletes: not brought back" "$([ -e "mine/$OLD/old.wav" ] && echo there || echo no)" no
+ok "recording that is due next month: copied" "$(sum "mine/$OLD/edge.wav")" "$(sum "peer/$OLD/edge.wav")"
 ok "old uploaded greeting copied" "$(sum "mine/$D/greeting-old.wav")" "$(sum "peer/$D/greeting-old.wav")"
 ok "replaced greeting does not come back" "$(sum "mine/$D/greeting.wav")" "$b4"
 same=0; for f in "${odd[@]}"; do [ "$(sum "mine/$NEW/$f")" = "$(sum "peer/$NEW/$f")" ] && same=$((same + 1)); done
@@ -97,25 +102,46 @@ touch peer-down; sync_; ok "exit 1" $? 1; ok "logged" "$(tail -1 log | grep -c '
 echo "--- cleanup"
 printf '#!/bin/bash\ncase "$*" in *pg_is_in_recovery*) cat /tmp/recsync-test/role ;; *DELETE*) echo "DELETE 7"; echo "$*" >> /tmp/recsync-test/sql ;; *count*) echo 7 ;; esac\n' > bin/psql; chmod +x bin/psql
 clean() { PATH=/tmp/recsync-test/bin:$PATH CLEAN_DIR=$PWD/rec CLEAN_LOG=$PWD/clog CLEAN_CONF=$PWD/conf bash "$HERE/cleanup-old-recordings.sh" "$@"; }
+is() { [ -e "$1" ] && echo there || echo no; }
 mkdir -p "rec/$OLD" "rec/$NEW" "rec/$D/archive/2026/Dec/24" "rec/$D/archive/2026/Apr/01"
-audio "rec/$OLD/old.wav" 1000; touch -d "$(days 92)" "rec/$OLD/old.wav"
-audio "rec/$NEW/day90.wav" 1000; touch -d "$(days 90)" "rec/$NEW/day90.wav"
+audio "rec/$OLD/old.wav" 1000; touch -d "$just_before" "rec/$OLD/old.wav"
+for f in "${odd[@]}"; do audio "rec/$OLD/$f" 500; touch -d "$just_before" "rec/$OLD/$f"; done
+audio "rec/$OLD/edge.wav" 1000; touch -d "$just_after" "rec/$OLD/edge.wav"
 audio "rec/$NEW/today.wav" 1000
 audio "rec/$D/greeting.wav" 1000; touch -d "$(days 900)" "rec/$D/greeting.wav"
 touch -d "$(days 5)" "rec/$D/archive/2026/Apr/01"
 echo f > role; : > sql
-clean --dry-run > c.txt; ok "dry run deletes nothing" "$(find rec -type f | wc -l)" 4
-ok "dry run counts" "$(grep -c 'would delete 1 call recordings' c.txt)" 1
+clean --dry-run > c.txt; ok "dry run deletes nothing" "$(find rec -type f | wc -l)" 8
+ok "dry run counts" "$(grep -c "would delete 5 call recordings from before $cut" c.txt)" 1
+
+all=$(find rec -type f -printf '%i %P %T@\n' | sort | md5sum); h=/tmp/recsync-test/hold
+clean --set-aside $h > c.txt; ok "set aside: exit 0" $? 0
+ok "says how many" "$(grep -c "^5 call recordings from before $cut" c.txt)" 1
+ok "deletes and changes nothing" "$(find rec -type f -printf '%i %P %T@\n' | sort | md5sum)" "$all"
+ok "the same 5 recordings, same folders" "$(find $h -type f -printf '%i %P\n' | sort | md5sum)" "$(find rec/*/archive -type f ! -name edge.wav ! -name today.wav -printf '%i %p\n' | sed 's# rec/# #' | sort | md5sum)"
+ok "closed to others" "$(stat -c %a $h)" 700
+clean --set-aside $h > /dev/null; ok "a folder that exists is refused" $? 1
+clean --set-aside hold2 > /dev/null; ok "a relative path is refused" $? 2
+other=/dev/shm/recsync-test-$$
+clean --set-aside $other > /dev/null 2>&1; ok "another disk: exit 1, no copy left behind" "$?$(is $other)" 1no
+
+CLEAN_TODAY=$(date -d "$(date +%Y-%m-01) 1 day ago" +%F) clean
+ok "the day before the 1st: all still there" "$(find rec -type f | wc -l)" 8
+CLEAN_TODAY=xx clean 2> /dev/null; ok "no valid date: exit 2, all still there" "$?$(find rec -type f | wc -l)" 28
+: > sql
 clean; ok "exit 0" $? 0
-ok "92 days old: deleted" "$([ -e "rec/$OLD/old.wav" ] && echo there || echo no)" no
-ok "90 days old: kept" "$([ -e "rec/$NEW/day90.wav" ] && echo there || echo no)" there
-ok "uploaded greeting kept at any age" "$([ -e "rec/$D/greeting.wav" ] && echo there || echo no)" there
-ok "long empty folder removed" "$([ -d "rec/$D/archive/2026/Apr/01" ] && echo there || echo no)" no
-ok "new empty folder kept" "$([ -d "rec/$D/archive/2026/Dec/24" ] && echo there || echo no)" there
-ok "primary: call records deleted" "$(grep -c "INTERVAL '90 days'" sql)" 1
+ok "from before the date: deleted" "$(is "rec/$OLD/old.wav")" no
+ok "over 90 days, but due next month: kept" "$(is "rec/$OLD/edge.wav")" there
+ok "all that are left" "$(find rec -type f -printf '%f\n' | sort | tr '\n' ' ')" "edge.wav greeting.wav today.wav "
+ok "what was set aside is still whole" "$(find $h -type f -size +0 | wc -l)" 5
+ok "long empty folder removed" "$(is "rec/$D/archive/2026/Apr/01")" no
+ok "new empty folder kept" "$(is "rec/$D/archive/2026/Dec/24")" there
+ok "primary: call records from before the same date" "$(grep -c "start_stamp < '$cut'" sql)" 1
+clean --set-aside /tmp/recsync-test/hold3 > /dev/null; ok "nothing old: no folder made" "$?$(is hold3)" 0no
 echo t > role; clean; ok "standby: no delete in the database" "$(wc -l < sql)" 1
 : > role; clean; ok "database down: exit 1, no delete" "$?$(wc -l < sql)" 11
 echo f > role; for v in 9 "" abc; do echo "KEEP_DAYS=$v" > conf; clean; ok "KEEP_DAYS='$v' refused" "$?$(wc -l < sql)" 21; done
+echo KEEP_DAYS=125 > conf; clean --dry-run > c.txt; ok "KEEP_DAYS=125: 30 days longer" "$(grep -c "from before $(date -d "$cut 30 days ago" +%F)" c.txt)" 2
 
 cd / && rm -rf /tmp/recsync-test
 echo; [ $fail = 0 ] && echo "all $n passed" || echo "SOME FAILED"

@@ -20,8 +20,8 @@
 #   audio is copied when it is missing and otherwise left alone: a greeting that
 #   was replaced by a shorter one must not come back from the other node.
 #
-#   Call recordings older than KEEP_DAYS are left out. cleanup-old-recordings.sh
-#   deletes those on both nodes; copying them back would undo that every night.
+#   Call recordings that cleanup-old-recordings.sh deletes are left out; copying
+#   them back from a node that still has them would undo it.
 #
 #   NEVER add --delete: after a failover the peer legitimately holds recordings
 #   this node has not seen, and --delete would erase the archive on one side.
@@ -44,7 +44,7 @@ LOCK=${SYNC_LOCK:-/var/lock/recordings-sync.lock}
 KEY=/home/telcobright/.ssh/id_recordings
 SKEY=/home/telcobright/.ssh/id_sounds
 OWNER=www-data        # FreeSWITCH runs as this user and must be able to write in new folders
-KEEP_DAYS=90          # the same number as in cleanup-old-recordings.sh
+KEEP_DAYS=95          # as in cleanup-old-recordings.sh
 BWLIMIT=20m           # bytes/s: leaves room on the link for calls
 # shellcheck source=/dev/null
 [ -r /etc/default/recordings ] && . /etc/default/recordings
@@ -88,13 +88,15 @@ case $rc in
 esac
 
 #-- 2. which of those do we want? ---------------------------------------------
-cutoff=$(date -d "-$KEEP_DAYS days" +%Y/%m/%d-%H:%M:%S)
+# the same date as in cleanup-old-recordings.sh, written the way rsync writes %M
+today=${SYNC_TODAY:-$(date +%F)}
+cutoff=$(date -d "${today%-*}-01 $KEEP_DAYS days ago" +%Y/%m/%d)
 missing=0; longer=0; bytes=0
 while IFS='|' read -r what size time name; do
     [[ $what == '>f'* && -n $name ]] || continue               # files only
     [[ ${name##*/} == .* ]] && continue                        # rsync's temporary file over there
     if [[ $name == */archive/* ]]; then
-        [[ $time < $cutoff ]] && continue                      # its time is over
+        [[ $time < $cutoff ]] && continue                      # deleted, or about to be
         if [ -e "$DIR/$name" ]; then
             mine=$(stat -c %s -- "$DIR/$name") || continue
             [ "$size" -gt "$mine" ] || continue

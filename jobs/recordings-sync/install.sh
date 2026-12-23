@@ -1,11 +1,14 @@
 #!/bin/bash
 #
-# Recordings sync and 90-day cleanup for the two CCL PBX nodes (see README.md).
+# Recordings sync and cleanup for the two CCL PBX nodes (see README.md).
 # Run it on both nodes, in any order.
 #
 #   install.sh --check   show what would change, and what the first sync and the
 #                        first cleanup will do on this node; changes nothing
 #   install.sh           do it
+#
+# On a node that has never been cleaned up (.105), the old recordings are set
+# aside first, so the first cleanup loses nothing.
 #
 # Undo with rollback.sh.
 set -euo pipefail
@@ -17,7 +20,7 @@ check=0
 case "${1:-}" in
     --check) check=1 ;;
     "") ;;
-    *) sed -n '2,11p' "$0"; exit 2 ;;
+    *) sed -n '2,14p' "$0"; exit 2 ;;
 esac
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 2; }
 node=$(ip -4 -o addr show | grep -oE '103\.95\.96\.(105|109)/' | head -1 | tr -d / || true)
@@ -44,8 +47,12 @@ systemctl is-active --quiet recordings-sync.timer && echo "timer:    recordings-
 
 echo "sync:     the first run will copy"
 bash "$HERE/recordings-sync.sh" --dry-run | sed 's/^/          /' || true
-echo "cleanup:  the first run (next 00:00 $(date +%Z)) will do this. Deleted recordings do not come back:"
+echo "cleanup:  the first run (next 00:00 $(date +%Z)) will do this:"
 bash "$HERE/cleanup-old-recordings.sh" --dry-run | sed 's/^/          /' || true
+if [ "$add_cron" = 1 ]; then
+    echo "          Many of these recordings exist on this node only, so they are not lost: they"
+    echo "          stay in /var/backups/old-recordings-<time> until somebody deletes that folder"
+fi
 
 [ "$check" = 0 ] || { echo "--check:  nothing was changed"; exit 0; }
 
@@ -55,6 +62,13 @@ for f in recordings-sync.sh cleanup-old-recordings.sh; do
     [ -e "$BIN/$f" ] && cp -p "$BIN/$f" "$B/"
 done
 echo "backup:   $B"
+if [ "$add_cron" = 1 ]; then
+    hold=/var/backups/old-recordings-$(date +%Y%m%d-%H%M%S)
+    out=$(bash "$HERE/cleanup-old-recordings.sh" --set-aside "$hold") \
+        || { echo "ABORT: $out"; echo "Nothing was installed and nothing was deleted."; exit 1; }
+    echo "old ones: $out"
+    [ ! -d "$hold" ] || echo "$hold" > "$B/set-aside"
+fi
 install -o root -g root -m 750 "$HERE/recordings-sync.sh" "$BIN/recordings-sync.sh"
 install -o root -g root -m 755 "$HERE/cleanup-old-recordings.sh" "$BIN/cleanup-old-recordings.sh"
 if [ "$add_cron" = 1 ]; then
