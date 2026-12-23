@@ -47,7 +47,7 @@ kept, copy them away first; they cannot be brought back.
 
 ## Install, on each node (any order)
 
-    git archive origin/master jobs/recordings-sync | ssh <node> 'rm -rf /tmp/rest_api-src && mkdir /tmp/rest_api-src && tar -x -C /tmp/rest_api-src'
+    git archive origin/master jobs/recordings-sync | ssh <node> 'sudo rm -rf /tmp/rest_api-src && mkdir /tmp/rest_api-src && tar -x -C /tmp/rest_api-src'
     sudo bash /tmp/rest_api-src/jobs/recordings-sync/install.sh --check
     sudo bash /tmp/rest_api-src/jobs/recordings-sync/install.sh
 

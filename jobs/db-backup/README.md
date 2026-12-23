@@ -30,7 +30,7 @@ losing that server would have meant losing the backups with it.
 
 ## Install, on each node (any order)
 
-    git archive origin/master jobs/db-backup | ssh <node> 'rm -rf /tmp/rest_api-src && mkdir /tmp/rest_api-src && tar -x -C /tmp/rest_api-src'
+    git archive origin/master jobs/db-backup | ssh <node> 'sudo rm -rf /tmp/rest_api-src && mkdir /tmp/rest_api-src && tar -x -C /tmp/rest_api-src'
     sudo bash /tmp/rest_api-src/jobs/db-backup/install.sh --check
     sudo bash /tmp/rest_api-src/jobs/db-backup/install.sh
     sudo /etc/cron.daily/fusionpbx-backup          # on .105: see it work, 3-5 minutes
