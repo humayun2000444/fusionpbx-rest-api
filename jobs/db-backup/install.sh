@@ -8,9 +8,9 @@
 #
 # Undo with rollback.sh.
 set -euo pipefail
+HERE=$(dirname "$(readlink -f "$0")")     # before the cd: it may be called by a relative path
 cd /
 
-HERE=$(dirname "$(readlink -f "$0")")
 DAILY=/etc/cron.daily
 check=0
 case "${1:-}" in
