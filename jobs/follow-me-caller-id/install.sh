@@ -35,6 +35,7 @@ known() {
         8f48898f75c77b41dbe6085741f67d5f) echo "stock FusionPBX (BTCL, CCL .105, testbed)" ;;
         b64a5f0e98acf212a7463bd58acba839) echo "CCL .109 with the 2026-04-21 caller_destination edit" ;;
         0f05d0bb165eedd444e46bb1f1b307f1) echo "older stock (CCL .109 index.lua.bak)" ;;
+        b33203e4ad252433b556cd3c6164c39c) echo "the caller-ID fix (2026-12-15; before the TLS line)" ;;
         *) return 1 ;;
     esac
 }

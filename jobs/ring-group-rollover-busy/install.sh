@@ -17,6 +17,8 @@
 # And v2 (2026-12-14: md5 6e288d1d / 95f65861, the core-db fix). v3 adds the
 # outside-member caller ID: an outside caller ringing an outside member presents
 # the called DID instead of the caller's own number (INVALID_DID at the SBC).
+# v4 (2026-12-28) adds two lines marked [sip-tls-srtp]: encrypted audio for
+# members on the TLS port, see ../sip-tls-srtp.
 #
 #   install.sh            back up the live script, install ours
 #   install.sh --check    show what it would do, change nothing
@@ -52,6 +54,8 @@ known() {
         e756c55271081fd069815d5451566146) echo "busy-skip v1 on 489ce0f9 (2026-12-07; reads the wrong core db where core-db-name is set)" ;;
         6e288d1d79417bb46592ecc9f9222571) echo "busy-skip v2 on stock (2026-12-14; no outside-member caller ID)" ;;
         95f65861534de14607b423b34f48ee9f) echo "busy-skip v2 on 489ce0f9 (2026-12-14; no outside-member caller ID)" ;;
+        90e24f02ca8ff732a885546b5e01a9bd) echo "busy-skip v3 on stock (2026-12-15; before the TLS line)" ;;
+        e4122c67255e756a253a9b6be08bb0fb) echo "busy-skip v3 on 489ce0f9 (2026-12-15; before the TLS line)" ;;
         *) return 1 ;;
     esac
 }
@@ -63,6 +67,8 @@ patched_for() {
         e756c55271081fd069815d5451566146) echo "$HERE/index-489ce0f9.lua" ;;
         6e288d1d79417bb46592ecc9f9222571) echo "$HERE/index.lua" ;;
         95f65861534de14607b423b34f48ee9f) echo "$HERE/index-489ce0f9.lua" ;;
+        90e24f02ca8ff732a885546b5e01a9bd) echo "$HERE/index.lua" ;;
+        e4122c67255e756a253a9b6be08bb0fb) echo "$HERE/index-489ce0f9.lua" ;;
         *) echo "$HERE/index.lua" ;;   # --force on an unknown version: the stock-based one
     esac
 }

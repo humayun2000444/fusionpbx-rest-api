@@ -23,7 +23,7 @@ existing is restarted.
 | Certificate | `/etc/freeswitch/tls/internal-tls/agent.pem` (certificate + key) and `cafile.pem`. Self-signed for testing, or a real one (`--cert/--key`). |
 | Firewall | Not changed. CCL already allows TCP 5060–5091; `install.sh` reports whether the port is open. |
 | Calls to a TLS phone | The domains' dial string uses `sofia_contact(*/…)`, which finds a registration on any profile: no change needed. |
-| Encrypted audio (SRTP) | FreeSWITCH accepts SRTP when the phone offers it, but offers only normal audio on calls *to* the phone, and a phone with SRTP switched on refuses that (SIP 415). Each TLS extension needs the setting `dial-var-rtp_secure_media` (see Test). |
+| Encrypted audio (SRTP) | FreeSWITCH accepts SRTP when the phone offers it, but offers only normal audio on calls *to* the phone, and a phone with SRTP switched on refuses that (SIP 415). `../sip-tls-srtp` changes that for phones on this port (see Test). |
 
 ## Install / check / undo (on each PBX node, as root)
 
@@ -62,22 +62,19 @@ openssl s_client -connect pbx.cosmocom.net:5061
 
 It shows the certificate (`CN = pbx.cosmocom.net`) and `Protocol: TLSv1.2/1.3`.
 
-### 2. The test extension (FusionPBX GUI)
+### 2. Encrypted audio
 
-Accounts → Extensions → the test extension → **Settings** (button at the top,
-superadmin only) → Add: type **`param`**, name **`dial-var-rtp_secure_media`**,
-value **`mandatory`**, enabled → Save. No spaces in the name.
+`../sip-tls-srtp` (once per PBX) makes the PBX offer encrypted audio by itself
+on calls *to* every phone on this port. Calls *from* a phone are encrypted
+whenever the phone asks. So **SRTP must be switched on in every phone that uses
+port 5061**.
 
-This makes calls *to* this extension offer encrypted audio, and only that; calls
-*from* it are encrypted whenever the phone asks, with or without the setting.
-Remove it when the extension goes back to a phone without SRTP: that phone could
-not be called any more.
-
-It must be a `param`. A `variable` named `rtp_secure_media` does nothing here:
-FreeSWITCH puts an extension's variables on the call only after the offer has
-gone out, while its `user/` endpoint adds `dial-var-*` params before
-(mod_dptools.c, `user_outgoing_channel`). `optional` offers the audio twice
-(encrypted and normal); it was not tested.
+Without that job each extension needs a setting: Accounts → Extensions → the
+extension → **Settings** → type **`param`**, name **`dial-var-rtp_secure_media`**,
+value **`mandatory`**. It does not reach ring groups and follow-me, and it breaks
+a normal phone on the same extension. Remove it once `../sip-tls-srtp` is
+installed. (A `variable` named `rtp_secure_media` does nothing here: it is put on
+the call only after the offer has gone out.)
 
 ### 3. The softphone: MicroSIP (Windows, free)
 

@@ -441,6 +441,8 @@
 				dial_string_user = dial_string_user .. "presence_id=" .. row.destination_number .. "@"..domain_name..",";
 				dial_string_user = dial_string_user .. "extension_uuid="..extension_uuid..record_session.."]";
 				user_contact = api:executeString("sofia_contact */".. row.destination_number .."@" ..domain_name);
+				--[sip-tls-srtp] (fusionpbx-rest-api jobs/sip-tls-srtp) phones on the TLS port get encrypted audio
+				user_contact = user_contact:gsub("sofia/internal%-tls/", "[rtp_secure_media_outbound=mandatory]%0");
 				if (user_contact ~= "error/user_not_registered") then
 					dial_string = dial_string_user .. user_contact;
 				end
@@ -575,6 +577,8 @@
 				if (follow_me_strategy == "enterprise") then
 					app_data = app_data:gsub("%[", "{");
 					app_data = app_data:gsub("%]", "}");
+					--[sip-tls-srtp] this one belongs to a single phone, not to all of them
+					app_data = app_data:gsub("{(rtp_secure_media_outbound=mandatory)}", "[%1]");
 				end
 				freeswitch.consoleLog("NOTICE", "[follow me] app_data: "..app_data.."\n");
 				session:execute("bridge", app_data);
