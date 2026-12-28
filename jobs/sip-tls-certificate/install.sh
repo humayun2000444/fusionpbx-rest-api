@@ -10,14 +10,17 @@
 # failover):
 #   1. certbot from the Ubuntu archive. Only if that adds packages and neither
 #      upgrades nor removes any; needrestart is told not to restart services
-#   2. a trial with Let's Encrypt's test server, then the real certificate
+#   2. nginx answers Let's Encrypt on port 80 itself, only for
+#      /.well-known/acme-challenge/. Before, it sent them on to https, so port 443
+#      would have to be open from abroad too. nginx reloads, it does not restart
+#   3. a trial with Let's Encrypt's test server, then the real certificate
 # On both nodes:
-#   3. /usr/local/sbin/sip-tls-cert and its timer (at night)
-#   4. FreeSWITCH gets the certificate now: only the profile internal-tls
+#   4. /usr/local/sbin/sip-tls-cert and its timer (at night)
+#   5. FreeSWITCH gets the certificate now: only the profile internal-tls
 #      restarts, and only when there is no call on it
 #
 # certbot registers with Let's Encrypt without an e-mail address and accepts its
-# terms of service. nginx and its certificate are not changed.
+# terms of service. The certificate of nginx is not changed.
 #
 # Undo with rollback.sh.
 set -euo pipefail
@@ -29,12 +32,13 @@ SHARED=/etc/nginx/ssl/sip-tls
 TOOL=/usr/local/sbin/sip-tls-cert
 SERVED=/var/www/dehydrated       # what nginx answers /.well-known/acme-challenge/ from
 WEBROOT=/var/www/acme            # certbot writes to $WEBROOT/.well-known/acme-challenge/
+VHOST=/etc/nginx/sites-available/react-app-ssl.conf   # has the port 80 server of $NAME
 
 check=0
 case "${1:-}" in
     --check) check=1 ;;
     "") ;;
-    *) sed -n '2,24p' "$0"; exit 2 ;;
+    *) sed -n '2,25p' "$0"; exit 2 ;;
 esac
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 2; }
 
@@ -64,8 +68,12 @@ fi
 
 if [ "$check" = 1 ]; then
     if [ "$role" = main ]; then
-        code=$(curl -skL -m 10 -A acme-check -o /dev/null -w '%{http_code}' "http://$NAME/.well-known/acme-challenge/not-there" || true)
-        echo "http:     a challenge file that is not there gives $code (404 is right)"
+        code=$(curl -s -m 10 -A acme-check -o /dev/null -w '%{http_code}' "http://$NAME/.well-known/acme-challenge/not-there" || true)
+        case "$code" in
+            404) echo "http:     port 80 answers the challenge itself" ;;
+            301) echo "http:     port 80 sends the challenge on to https; the installer changes that" ;;
+            *)   echo "http:     port 80 gives $code for the challenge (404 or 301 expected)" ;;
+        esac
     fi
     if [ -f "$SHARED/fullchain.pem" ]; then
         echo "shared:   $SHARED has one valid until $(openssl x509 -in "$SHARED/fullchain.pem" -noout -enddate | cut -d= -f2)"
@@ -104,12 +112,44 @@ if [ "$role" = main ]; then
     if [ ! -e "$link" ] && [ ! -L "$link" ]; then ln -s "$SERVED" "$link"; fi
     [ "$(readlink -f "$link")" = "$SERVED" ] || { echo "ABORT: $link is not a link to $SERVED"; exit 1; }
 
+    if ! grep -q 'acme-challenge' "$VHOST"; then
+        cp -p "$VHOST" "$B/nginx-before.conf"
+        python3 -I - "$VHOST" "$NAME" "$SERVED" > "$B/nginx-after.conf" <<'PY' || { echo "ABORT: $VHOST does not look as expected, nginx was not changed"; exit 1; }
+import re, sys
+path, name, served = sys.argv[1:]
+text = open(path).read()
+old = re.compile(r'(\n[ \t]*listen 80;\n[ \t]*server_name ' + re.escape(name) + r';\n)[ \t]*return 301 https://\$host\$request_uri;\n')
+if len(old.findall(text)) != 1:
+    sys.exit(1)
+new = '''
+    # Let's Encrypt, for the certificate of SIP over TLS (sip-tls-certificate)
+    location ^~ /.well-known/acme-challenge/ {
+        default_type text/plain;
+        alias ''' + served + '''/;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+'''
+sys.stdout.write(old.sub(lambda m: m.group(1) + new, text))
+PY
+        cat "$B/nginx-after.conf" > "$VHOST"
+        if ! nginx -t > "$B/nginx-test.log" 2>&1; then
+            cat "$B/nginx-before.conf" > "$VHOST"
+            tail -5 "$B/nginx-test.log"; echo "ABORT: nginx refused the change, the file is as before"; exit 1
+        fi
+        nginx -s reload 2>/dev/null
+        echo "nginx:    port 80 answers the challenge itself now"
+        sleep 2
+    fi
+
     want=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
     trap 'rm -f "$SERVED/sip-tls-probe"' EXIT
     echo "$want" > "$SERVED/sip-tls-probe"
     chmod 644 "$SERVED/sip-tls-probe"
-    # port 80 sends everything on to https; Let's Encrypt follows that too
-    got=$(curl -skL -m 10 -A acme-check "http://$NAME/.well-known/acme-challenge/sip-tls-probe" || true)
+    # without -L: it must not need port 443
+    got=$(curl -s -m 10 -A acme-check "http://$NAME/.well-known/acme-challenge/sip-tls-probe" || true)
     rm -f "$SERVED/sip-tls-probe"
     [ "$got" = "$want" ] || { echo "ABORT: nginx does not serve the challenge files"; exit 1; }
     echo "http:     nginx serves the challenge files"

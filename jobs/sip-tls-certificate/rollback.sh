@@ -32,6 +32,18 @@ rm -f "$SHARED/fullchain.pem" "$SHARED/privkey.pem"
 rmdir "$SHARED" 2>/dev/null || true
 echo "timer:    removed"
 
+# nginx, unless somebody changed the file since
+VHOST=/etc/nginx/sites-available/react-app-ssl.conf
+if [ -f "$B/nginx-before.conf" ] && [ -f "$B/nginx-after.conf" ]; then
+    if cmp -s "$B/nginx-after.conf" "$VHOST"; then
+        cat "$B/nginx-before.conf" > "$VHOST"
+        if nginx -t 2>/dev/null; then nginx -s reload 2>/dev/null; echo "nginx:    as before"
+        else cat "$B/nginx-after.conf" > "$VHOST"; echo "nginx:    left as it is, it refused the old file"; fi
+    else
+        echo "nginx:    $VHOST was changed since, left as it is (harmless)"
+    fi
+fi
+
 for f in agent.pem cafile.pem; do
     cp -p "$B/cert-dir/$f" "$DST/.$f.new"
     mv -f "$DST/.$f.new" "$DST/$f"

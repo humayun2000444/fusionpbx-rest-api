@@ -33,8 +33,15 @@ afterwards, the previous certificate goes back by itself.
 
 FreeSWITCH's SIP library sends only the first certificate of `agent.pem`. The
 ones between it and the root must be in `cafile.pem`; the script takes care of
-that. nginx needs no change: port 80 sends the challenge on to https, where
-`/.well-known/acme-challenge/` is already served from `/var/www/dehydrated`.
+that.
+
+Let's Encrypt must reach port 80 of 103.95.96.100 from any country, for the first
+certificate and for every renewal; its addresses change. (2026-12-28: blocked in
+front of the server, the network team was asked.) Port 80 used to send
+everything on to https; the installer lets it answer
+`/.well-known/acme-challenge/` itself, so that port 443 need not be open from
+abroad. That is one block in `/etc/nginx/sites-available/react-app-ssl.conf`,
+which the sync carries to .105.
 
 certbot is registered without an e-mail address (Let's Encrypt stopped sending
 expiry mails in 2025). When less than 14 days are left and nothing newer
