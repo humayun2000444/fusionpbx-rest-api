@@ -2,6 +2,8 @@
 
 // List voicemails for a domain with message counts
 
+require_once __DIR__ . '/voicemail-greeting-helper.php';
+
 $required_params = array('domainUuid');
 
 function do_action($body) {
@@ -33,6 +35,8 @@ function do_action($body) {
         $result = array();
     }
 
+    $greetings = voicemail_greetings_by_box($domain_uuid);
+
     $voicemails = array();
     foreach ($result as $row) {
         $voicemails[] = array(
@@ -47,6 +51,7 @@ function do_action($body) {
             'attachFile' => $row['voicemail_attach_file'],
             'localAfterEmail' => $row['voicemail_local_after_email'],
             'greetingId' => $row['greeting_id'],
+            'greetings' => $greetings[(string)$row['voicemail_id']] ?? array(),
             'transcriptionEnabled' => $row['voicemail_transcription_enabled'],
             'messageCount' => (int)$row['message_count'],
             'newMessageCount' => (int)$row['new_message_count']
