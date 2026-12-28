@@ -1,0 +1,82 @@
+# pbx.cosmocom.net: a trusted certificate for phones on TLS (CCL)
+
+For the profile `internal-tls` (port 5061, see `../sip-tls`) on the CCL PBX
+nodes .109 and .105.
+
+## Why
+
+The profile was installed with a self-signed certificate. Softphones show a
+warning ("Issuer untrusted", Zoiper 2026-12-28) and most desk phones refuse to
+connect without saying why.
+
+**Why not the `*.cosmocom.net` certificate that nginx uses?** FreeSWITCH runs as
+`www-data`, so its key must be readable for `www-data`, the user the web
+application runs as. That user cannot read the wildcard key today, and the key
+for all of `*.cosmocom.net` should stay that way. This certificate is only for
+`pbx.cosmocom.net`. (SIP also does not allow wildcards, RFC 5922 7.2; some
+phones are strict about it.)
+
+## What it does
+
+    certbot (on the node that has pbx.cosmocom.net, normally .109)
+        issues and renews with Let's Encrypt, about 30 days before the end
+      -> sip-tls-cert publish     checks the pair, puts it in /etc/nginx/ssl/sip-tls
+      -> fusionpbx-sync           (exists already) copies that to .105 every 10 minutes
+      -> sip-tls-cert apply       on both nodes, at 03:30, 04:30 and 05:30 Dhaka time:
+                                  gives it to FreeSWITCH when it is a new one
+
+FreeSWITCH reads a certificate only when a profile starts, so `apply` restarts
+`internal-tls` (about 2 seconds). Phones on TLS reconnect. It waits while there
+is a call on the profile. Phones on 5060, the web phone, trunks, nginx and its
+certificate are not touched. If phones would not trust what FreeSWITCH serves
+afterwards, the previous certificate goes back by itself.
+
+FreeSWITCH's SIP library sends only the first certificate of `agent.pem`. The
+ones between it and the root must be in `cafile.pem`; the script takes care of
+that. nginx needs no change: port 80 sends the challenge on to https, where
+`/.well-known/acme-challenge/` is already served from `/var/www/dehydrated`.
+
+certbot is registered without an e-mail address (Let's Encrypt stopped sending
+expiry mails in 2025). When less than 14 days are left and nothing newer
+arrived, `sip-tls-cert.service` fails, so it shows in `systemctl --failed`.
+
+## Install
+
+From the Mac, .109 first:
+
+    git archive origin/master jobs/sip-tls-certificate | ssh <node> 'rm -rf /tmp/sip-tls-src && mkdir /tmp/sip-tls-src && tar -x -C /tmp/sip-tls-src'
+    ssh <node> sudo bash /tmp/sip-tls-src/jobs/sip-tls-certificate/install.sh --check
+    ssh <node> sudo bash /tmp/sip-tls-src/jobs/sip-tls-certificate/install.sh
+
+If there is a call on TLS at that moment, the certificate is installed the
+following night (or: `sudo sip-tls-cert apply --now`).
+
+## Check
+
+    sudo sip-tls-cert status
+    journalctl -t sip-tls-cert
+    sudo certbot certificates          # on .109
+    openssl s_client -connect pbx.cosmocom.net:5061 -servername pbx.cosmocom.net -verify_hostname pbx.cosmocom.net </dev/null | grep 'Verify return'
+
+## After a failover to .105
+
+.105 has the certificate and uses it at once. .109 cannot renew any more, because
+Let's Encrypt now reaches .105. If .105 stays the main node for more than a few
+weeks, run `install.sh` there again: it sees that it has the address and sets up
+certbot. The same on .109 after moving back.
+
+## Undo
+
+    sudo bash rollback.sh /var/backups/fusionpbx-patches/<time>-sip-tls-certificate
+
+on .109 first, then on .105: the self-signed certificate comes back, the renewal
+and the timer stop. certbot stays installed.
+
+## Tested (2026-12-28, test VM, FreeSWITCH 1.10.12 like CCL, invented certificates)
+
+A chain of root, second root, intermediate and leaf: a client that checks name
+and chain accepts it. Refused: wrong key, wrong name, unknown issuer. Waits
+during a call; puts the old one back when the chain arrives broken; works with
+FreeSWITCH stopped (standby); fails when 10 days are left; undo. Not tested
+before the first installation: Let's Encrypt itself (the installer does a trial
+with its test server first).

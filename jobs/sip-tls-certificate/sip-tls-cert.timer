@@ -1,0 +1,10 @@
+[Unit]
+Description=Every night: a renewed certificate for the SIP TLS profile
+
+[Timer]
+# 03:30, 04:30 and 05:30 in Dhaka; the later ones are for nights with calls
+OnCalendar=*-*-* 21,22,23:30:00 UTC
+Persistent=false
+
+[Install]
+WantedBy=timers.target

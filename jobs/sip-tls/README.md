@@ -140,19 +140,17 @@ Phones go back to `pbx.cosmocom.net:5060`, UDP.
 
 ## A real certificate (after the test)
 
-A self-signed certificate is fine for MicroSIP; most other phones want one
-they trust. `pbx.cosmocom.net` resolves to the PBX, so a free Let's Encrypt
-certificate can be issued for it (for example `certbot certonly --webroot`
-through the nginx on port 80, or DNS validation), then:
+A self-signed certificate is fine for MicroSIP; other softphones warn and most
+desk phones refuse it. On CCL `../sip-tls-certificate` installs a Let's Encrypt
+certificate for `pbx.cosmocom.net` that renews itself on both nodes.
+
+With a certificate from somewhere else:
 
 ```
-bash install.sh --host pbx.cosmocom.net --cert /etc/letsencrypt/live/pbx.cosmocom.net/fullchain.pem \
-                --key /etc/letsencrypt/live/pbx.cosmocom.net/privkey.pem
+bash install.sh --host pbx.cosmocom.net --cert fullchain.pem --key privkey.pem
 ```
 
-Let's Encrypt certificates last 90 days; a certbot deploy hook running that
-command renews it (the TLS profile restarts each time: TLS calls drop, so the
-renewal should run at night).
+The TLS profile restarts each time (TLS calls drop), so do that at night.
 
 ## Notes
 
