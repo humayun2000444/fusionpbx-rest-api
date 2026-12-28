@@ -6,7 +6,7 @@
 #   sip-tls-cert status        what is published, installed and served; changes nothing
 #   sip-tls-cert publish       certbot runs this after issuing or renewing: checks the new
 #                              pair and puts it in /etc/nginx/ssl/sip-tls, from where
-#                              fusionpbx-sync takes it to the other node
+#                              fusionpbx-sync takes it to the other node (CCL)
 #   sip-tls-cert apply         gives FreeSWITCH the published pair if it has another one.
 #                              Waits for a next run while there are calls on the profile
 #   sip-tls-cert apply --now   the same, calls or not
@@ -17,10 +17,15 @@
 # files go back.
 set -euo pipefail
 
+# written by install.sh: SIP_TLS_NAME and SIP_TLS_GROUP of this server
+CONFIG=${SIP_TLS_CONFIG:-/etc/default/sip-tls-cert}
+[ ! -r "$CONFIG" ] || . "$CONFIG"
+
+LINEAGE=sip-tls          # certbot's name for it; nginx may have its own for the same host
 NAME=${SIP_TLS_NAME:-pbx.cosmocom.net}
 PROFILE=internal-tls
 SHARED=${SIP_TLS_SHARED:-/etc/nginx/ssl/sip-tls}
-GROUP=${SIP_TLS_GROUP:-telcobright}          # the sync reads /etc/nginx as this user
+GROUP=${SIP_TLS_GROUP:-telcobright}          # on CCL the sync reads /etc/nginx as this user
 DST=${SIP_TLS_DST:-/etc/freeswitch/tls/$PROFILE}
 LOCK=${SIP_TLS_LOCK:-/run/lock/sip-tls-cert.lock}
 FS_CLI=${FS_CLI:-fs_cli}
@@ -57,8 +62,8 @@ pair_ok() {   # fullchain key
 }
 
 publish() {
-    local src=${RENEWED_LINEAGE:-/etc/letsencrypt/live/$NAME} t
-    [ "$(basename "$src")" = "$NAME" ] || return 0        # another certificate, not ours
+    local src=${RENEWED_LINEAGE:-/etc/letsencrypt/live/$LINEAGE} t
+    [ "$(basename "$src")" = "$LINEAGE" ] || return 0        # another certificate, not ours
     pair_ok "$src/fullchain.pem" "$src/privkey.pem" || fail "$src: $why; not published"
     install -d -o root -g "$GROUP" -m 750 "$SHARED"
     # not inside the synced directory: a half-written file must not travel

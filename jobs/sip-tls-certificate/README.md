@@ -1,7 +1,14 @@
-# pbx.cosmocom.net: a trusted certificate for phones on TLS (CCL)
+# A trusted certificate for phones on TLS
 
-For the profile `internal-tls` (port 5061, see `../sip-tls`) on the CCL PBX
-nodes .109 and .105.
+For the profile `internal-tls` (port 5061, see `../sip-tls`).
+
+| | CCL | BTCL |
+|---|---|---|
+| Server name phones use | `pbx.cosmocom.net` | `ippbx.alaapcloud.gov.bd` |
+| Nodes | .109 (issues, renews) and .105 (gets it by the sync) | one |
+| Command | `install.sh` | `install.sh --name ippbx.alaapcloud.gov.bd` |
+
+The text below describes CCL; the differences on BTCL are at the end.
 
 ## Why
 
@@ -76,8 +83,23 @@ certbot. The same on .109 after moving back.
 
     sudo bash rollback.sh /var/backups/fusionpbx-patches/<time>-sip-tls-certificate
 
-on .109 first, then on .105: the self-signed certificate comes back, the renewal
-and the timer stop. certbot stays installed.
+(CCL: on .109 first, then on .105.) The self-signed certificate comes back, the
+renewal and the timer stop. certbot stays installed.
+
+## BTCL
+
+nginx there already has a Let's Encrypt certificate for the same name
+(`../ippbx-certificate`). This one is separate (certbot calls it `sip-tls`), with
+its own key, because FreeSWITCH's user must be able to read it; and RSA, because
+not every desk phone can do ECDSA. Both renew on their own. certbot is installed,
+port 80 is open from abroad and answers the challenge itself: nginx is not
+changed. There is no second node.
+
+    ssh <btcl> sudo bash /tmp/sip-tls-src/jobs/sip-tls/install.sh --host ippbx.alaapcloud.gov.bd --ip 114.130.145.82
+    ssh <btcl> sudo bash /tmp/sip-tls-src/jobs/sip-tls-certificate/install.sh --name ippbx.alaapcloud.gov.bd
+
+Phones must use the name as server, not 114.130.145.82: the certificate is for
+the name.
 
 ## Tested (2026-12-28, test VM, FreeSWITCH 1.10.12 like CCL, invented certificates)
 

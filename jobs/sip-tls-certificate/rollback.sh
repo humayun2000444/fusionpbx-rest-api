@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # Give FreeSWITCH the certificate from before install.sh back and stop the
-# renewal. Run it on the node that renews (.109) first, then on the other.
+# renewal. On CCL: on the node that renews (.109) first, then on the other.
 #
 #   rollback.sh BACKUP_DIR     the directory install.sh printed as "backup:"
 #
@@ -10,7 +10,7 @@
 # renew.
 set -euo pipefail
 
-NAME=pbx.cosmocom.net
+LINEAGE=sip-tls
 DST=/etc/freeswitch/tls/internal-tls
 SHARED=/etc/nginx/ssl/sip-tls
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 2; }
@@ -21,12 +21,12 @@ openssl x509 -in "$B/cert-dir/agent.pem" -noout -checkend 86400 >/dev/null \
     || { echo "ABORT: the old certificate has ended: $(openssl x509 -in "$B/cert-dir/agent.pem" -noout -enddate)"; exit 1; }
 
 # the renewal and the timer first, or their next run would put the new one back
-if [ -e "/etc/letsencrypt/renewal/$NAME.conf" ]; then
-    mv "/etc/letsencrypt/renewal/$NAME.conf" "$B/renewal-$NAME.conf"
+if [ -e "/etc/letsencrypt/renewal/$LINEAGE.conf" ]; then
+    mv "/etc/letsencrypt/renewal/$LINEAGE.conf" "$B/renewal-$LINEAGE.conf"
     echo "renewal:  stopped (its settings are now in $B)"
 fi
 systemctl disable --now --quiet sip-tls-cert.timer 2>/dev/null || true
-rm -f /etc/systemd/system/sip-tls-cert.timer /etc/systemd/system/sip-tls-cert.service /usr/local/sbin/sip-tls-cert
+rm -f /etc/systemd/system/sip-tls-cert.timer /etc/systemd/system/sip-tls-cert.service /usr/local/sbin/sip-tls-cert /etc/default/sip-tls-cert
 systemctl daemon-reload
 rm -f "$SHARED/fullchain.pem" "$SHARED/privkey.pem"
 rmdir "$SHARED" 2>/dev/null || true

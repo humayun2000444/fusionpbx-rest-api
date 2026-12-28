@@ -42,8 +42,10 @@ it only gets the certificate and a fresh cache, so the profile starts with
 FreeSWITCH after a failover). `pbx.cosmocom.net` already points to
 103.95.96.100.
 
-**BTCL:** the same with BTCL's name/IP, when wanted. BTCL is near its capacity
-limit; test on CCL first.
+**BTCL:** one server, `--host ippbx.alaapcloud.gov.bd --ip 114.130.145.82`. The
+firewall already allows TCP 5060–5091. Then `../sip-tls-certificate` for the
+trusted certificate, which works there at once. Phones use
+`ippbx.alaapcloud.gov.bd:5061` and the extension's own tenant domain.
 
 `--port N` picks another TLS port; `--new-cert` replaces an existing
 certificate (the profile then restarts: TLS calls drop, nothing else).
