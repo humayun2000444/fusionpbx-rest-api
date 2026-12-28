@@ -23,7 +23,7 @@ existing is restarted.
 | Certificate | `/etc/freeswitch/tls/internal-tls/agent.pem` (certificate + key) and `cafile.pem`. Self-signed for testing, or a real one (`--cert/--key`). |
 | Firewall | Not changed. CCL already allows TCP 5060–5091; `install.sh` reports whether the port is open. |
 | Calls to a TLS phone | The domains' dial string uses `sofia_contact(*/…)`, which finds a registration on any profile: no change needed. |
-| Encrypted audio (SRTP) | FreeSWITCH accepts SRTP when the phone offers it, but does not offer it on calls *to* the phone unless the extension has `rtp_secure_media`. Set per test extension (see Test). |
+| Encrypted audio (SRTP) | FreeSWITCH accepts SRTP when the phone offers it, but offers only normal audio on calls *to* the phone, and a phone with SRTP switched on refuses that (SIP 415). Each TLS extension needs the setting `dial-var-rtp_secure_media` (see Test). |
 
 ## Install / check / undo (on each PBX node, as root)
 
@@ -62,13 +62,20 @@ It shows the certificate (`CN = pbx.cosmocom.net`) and `Protocol: TLSv1.2/1.3`.
 
 ### 2. The test extension (FusionPBX GUI)
 
-Accounts → Extensions → the test extension → **Extension Settings** → add:
-type `variable`, name `rtp_secure_media`, value `optional`, enabled → Save.
+Accounts → Extensions → the test extension → **Settings** (button at the top,
+superadmin only) → Add: type **`param`**, name **`dial-var-rtp_secure_media`**,
+value **`mandatory`**, enabled → Save. No spaces in the name.
 
-This makes calls *to* this extension offer encrypted audio; calls *from* it are
-encrypted whenever the phone asks. (`mandatory` instead of `optional` refuses
-unencrypted audio.) Remove the setting after the test if the extension goes
-back to a normal phone.
+This makes calls *to* this extension offer encrypted audio, and only that; calls
+*from* it are encrypted whenever the phone asks, with or without the setting.
+Remove it when the extension goes back to a phone without SRTP: that phone could
+not be called any more.
+
+It must be a `param`. A `variable` named `rtp_secure_media` does nothing here:
+FreeSWITCH puts an extension's variables on the call only after the offer has
+gone out, while its `user/` endpoint adds `dial-var-*` params before
+(mod_dptools.c, `user_outgoing_channel`). `optional` offers the audio twice
+(encrypted and normal); it was not tested.
 
 ### 3. The softphone: MicroSIP (Windows, free)
 
@@ -107,11 +114,23 @@ Run `bash check.sh --watch` on .109 during the calls.
 | 8 | the CDR and the call recording of these calls | present and playable as usual |
 
 For every call check.sh shows `signalling: tls` and `audio encrypted (SRTP):
-true (AES_CM_128_HMAC_SHA1_80)`. A packet capture on port 5061 shows only
+yes (AES_256_CM_HMAC_SHA1_80)` (or another suite). A packet capture on port 5061 shows only
 encrypted data, no readable SIP.
 
 If a call has no audio, try Media Encryption **Disabled** in MicroSIP: if audio
 then works, the problem is SRTP, not TLS.
+
+If calls *to* a phone, or the hang-up, do not arrive: compare `Contact` with
+`IP`/`Port` in `sofia status profile <profile> reg`. A computer with a VPN and
+STUN on announces the wrong address; switch STUN off in the softphone.
+
+**Tested on CCL 2026-12-28** with Zoiper v2.10.20.18 on Android: rows 1–4
+passed, TLS and SRTP (AES-256); the number shown on the mobile was not checked. Zoiper shows a certificate warning
+(self-signed) and goes offline when Android stops it in the background. Not
+tested yet: rows 5–8, and a phone that offers `AES_CM_128_HMAC_SHA1_80` (most
+desk phones) calling a mobile. For those the global dialplan `rtp_has_crypto`
+exports `rtp_secure_media=optional`, so the operator is offered encrypted audio
+too; Zoiper's suite name does not match that rule.
 
 ### 5. Undo
 

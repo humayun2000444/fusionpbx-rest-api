@@ -174,7 +174,7 @@ timeout 6 openssl s_client -connect "$bind" -servername "$host" </dev/null 2>/de
 
 echo
 echo "Done. Next (README.md, 'Test'):"
-echo "  - the test extension: Extension Settings -> variable rtp_secure_media = optional (SRTP both ways)"
+echo "  - the test extension: Settings -> param dial-var-rtp_secure_media = mandatory (SRTP on calls to it)"
 echo "  - the softphone: server $host:$port, transport TLS, media encryption SRTP"
 echo "  - while testing: bash $HERE/check.sh"
 echo "Undo: bash $HERE/rollback.sh"

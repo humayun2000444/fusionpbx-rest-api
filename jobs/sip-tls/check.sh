@@ -39,8 +39,8 @@ show() {
     while IFS='|' read -r uuid name cid dest codec; do
         found=1
         proto=$(var "$uuid" sip_via_protocol); [ -n "$proto" ] || proto="tls (TLS-only profile)"
-        srtp=$(var "$uuid" rtp_secure_media_confirmed); [ -n "$srtp" ] || srtp=false
-        suite=$(var "$uuid" rtp_has_crypto)
+        suite=$(var "$uuid" rtp_secure_media_negotiated)
+        if [ -n "$suite" ]; then srtp=yes; else srtp=no; fi
         other=$(var "$uuid" bridge_uuid); [ -n "$other" ] || other=$(var "$uuid" signal_bond)
         echo "  $name   caller $cid -> $dest"
         echo "     signalling: $proto   audio encrypted (SRTP): $srtp ${suite:+($suite)}   codec: $codec${other:+   other leg: $other}"
