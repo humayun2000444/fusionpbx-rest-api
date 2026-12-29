@@ -26,6 +26,8 @@
 # The profile internal (port 5060), its phones and calls, the trunks to the
 # operators and RouteSphere are not restarted. Undo with rollback.sh.
 set -euo pipefail
+# "| grep -q" stops reading at the first match; with pipefail that is an error when the
+# other side has more to say (ss on fs_master: 1,586 lines). So: grep ... >/dev/null
 
 HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 NAME=${SIP_TLS_NAME:-iptsp.cosmocom.net}
@@ -65,7 +67,7 @@ until_of() { openssl x509 -in "$1" -noout -enddate | cut -d= -f2; }
 # --- the state ------------------------------------------------------------------------
 ip=$(getent ahostsv4 "$NAME" | awk 'NR == 1 { print $1 }')
 [ -n "$ip" ] || abort "$NAME does not resolve"
-if ip -4 -o addr show | grep -qF " $ip/"; then role=main; else role=standby; fi
+if ip -4 -o addr show | grep -F " $ip/" >/dev/null; then role=main; else role=standby; fi
 echo "server:   $(hostname -I | awk '{ print $1 }'), $([ $role = main ] && echo "has $ip ($NAME) now" || echo "standby: $ip ($NAME) is on the other server")"
 [ -f "$FS_CONF/sip_profiles/internal.xml" ] || abort "this is not a switch: no $FS_CONF/sip_profiles/internal.xml"
 id "$FS_USER" >/dev/null 2>&1 || abort "there is no user $FS_USER"
@@ -73,7 +75,7 @@ id "$FS_USER" >/dev/null 2>&1 || abort "there is no user $FS_USER"
 [ "$role" = main ] || [ "$(sysctl -n net.ipv4.ip_nonlocal_bind)" = 1 ] || abort "ip_nonlocal_bind is off, the profile could not listen here"
 regs=$(cli "show registrations count" | awk 'NF { print $1; exit }')
 echo "now:      internal is running, ${regs:-?} registrations, $(cli "show channels count" | awk 'NF { print $1; exit }') channels; $PROFILE: $(running $PROFILE | grep . || echo "not there")"
-if [ -z "$(running $PROFILE)" ] && ss -Hltn | grep -qE "[.:*\]]$PORT "; then abort "something else listens on port $PORT: $(ss -Hltnp | grep -E "[.:*\]]$PORT ")"; fi
+if [ -z "$(running $PROFILE)" ] && ss -Hltn | grep -E "[.:*\]]$PORT " >/dev/null; then abort "something else listens on port $PORT: $(ss -Hltnp | grep -E "[.:*\]]$PORT ")"; fi
 
 synced=1
 if [ "$role" = standby ]; then
@@ -99,7 +101,7 @@ if [ "$web" = 0 ] && [ "$role" = main ]; then
 fi
 web_ok() {
     [ -r "$WEB_CERT" ] && [ -r "$WEB_KEY" ] \
-        && openssl x509 -in "$WEB_CERT" -noout -checkhost "$NAME" | grep -q "does match"
+        && openssl x509 -in "$WEB_CERT" -noout -checkhost "$NAME" | grep "does match" >/dev/null
 }
 
 if [ "$check" = 1 ]; then
@@ -224,11 +226,11 @@ install -d -o root -g "$FS_USER" -m 750 "$SIP_TLS_DST"
 if [ "$role" = main ]; then python3 "$HERE/conf.py" apply; fi
 cli reloadxml >/dev/null
 for i in $(seq 1 30); do
-    if ss -Hltn | grep -qF " $ip:$PORT "; then break; fi
+    if ss -Hltn | grep -F " $ip:$PORT " >/dev/null; then break; fi
     if [ $((i % 10)) = 1 ]; then cli "sofia profile $PROFILE start" >/dev/null; fi
     sleep 1
 done
-ss -Hltn | grep -qF " $ip:$PORT " || { cli "sofia status"; abort "$PROFILE does not listen on $ip:$PORT, see $FS/log/freeswitch.log"; }
+ss -Hltn | grep -F " $ip:$PORT " >/dev/null || { cli "sofia status"; abort "$PROFILE does not listen on $ip:$PORT, see $FS/log/freeswitch.log"; }
 echo "profile:  $PROFILE listens on $ip:$PORT"
 
 install -o root -g root -m 644 "$HERE/../sip-tls-certificate/sip-tls-cert.service" "$HERE/../sip-tls-certificate/sip-tls-cert.timer" /etc/systemd/system/

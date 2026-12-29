@@ -25,6 +25,8 @@
 #
 # Undo with rollback.sh.
 set -euo pipefail
+# "| grep -q" stops reading at the first match; with pipefail that is an error when the
+# other side has more to say (ss on fs_master: 1,586 lines). So: grep ... >/dev/null
 
 HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 CCL=pbx.cosmocom.net
@@ -56,7 +58,7 @@ if [ "$NAME" = "$CCL" ]; then GROUP=telcobright; else GROUP=root; fi
 [ -f "$DST/agent.pem" ] || { echo "ABORT: no $DST here. Install the TLS profile first (jobs/sip-tls)"; exit 1; }
 ip=$(getent ahostsv4 "$NAME" | awk 'NR == 1 { print $1 }')
 [ -n "$ip" ] || { echo "ABORT: $NAME does not resolve"; exit 1; }
-if ip -4 -o addr show | grep -qF " $ip/"; then role=main; else role=standby; fi
+if ip -4 -o addr show | grep -F " $ip/" >/dev/null; then role=main; else role=standby; fi
 [ "$role" = main ] || [ "$NAME" = "$CCL" ] || { echo "ABORT: $NAME is $ip, which is not this server"; exit 1; }
 echo "server:   $(ip -4 route get 1.1.1.1 | sed -nE 's/.* src ([0-9.]+).*/\1/p') ($([ $role = main ] && echo "has $NAME: the certificate is issued and renewed here" || echo "standby: gets the certificate from the other node"))"
 echo "now:      valid until $(openssl x509 -in "$DST/agent.pem" -noout -enddate | cut -d= -f2), issued by $(openssl x509 -in "$DST/agent.pem" -noout -issuer | sed 's/^issuer=//')"

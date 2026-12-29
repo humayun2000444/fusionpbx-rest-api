@@ -17,6 +17,8 @@
 # touched. If phones would not trust what it serves afterwards, the previous
 # files go back.
 set -euo pipefail
+# "| grep -q" stops reading at the first match; with pipefail that is an error when the
+# other side has more to say (ss on fs_master: 1,586 lines). So: grep ... >/dev/null
 
 # written by install.sh: SIP_TLS_NAME and SIP_TLS_GROUP of this server; on the switch
 # also where things are
@@ -47,12 +49,12 @@ bind_of() {
 }
 # fs_slave listens on the floating address while fs_master has it. A connection from
 # there would end at the other server and show that one's certificate.
-here() { ip -4 -o addr show | grep -qF " ${1%:*}/"; }
+here() { ip -4 -o addr show | grep -F " ${1%:*}/" >/dev/null; }
 served_on() { timeout 6 openssl s_client -connect "$1" -servername "$NAME" </dev/null 2>/dev/null | print_of || true; }
 # the way a phone that checks certificates sees it: name, dates and the whole chain
 trusted_on() {
     timeout 6 openssl s_client -connect "$1" -servername "$NAME" -verify_hostname "$NAME" </dev/null 2>/dev/null \
-        | grep -q 'Verify return code: 0 '
+        | grep 'Verify return code: 0 ' >/dev/null
 }
 calls_on() { "$FS_CLI" -x "show channels as delim |" 2>/dev/null | grep -c "|sofia/$PROFILE/" || true; }
 
@@ -62,7 +64,7 @@ pair_ok() {   # fullchain key
     a=$(openssl x509 -in "$1" -noout -pubkey 2>/dev/null) || { why="cannot read $1"; return 1; }
     b=$(openssl pkey -in "$2" -pubout 2>/dev/null) || { why="cannot read $2"; return 1; }
     [ "$a" = "$b" ] || { why="key and certificate do not belong together"; return 1; }
-    openssl x509 -in "$1" -noout -checkhost "$NAME" | grep -q "does match" || { why="the certificate is not for $NAME"; return 1; }
+    openssl x509 -in "$1" -noout -checkhost "$NAME" | grep "does match" >/dev/null || { why="the certificate is not for $NAME"; return 1; }
     openssl x509 -in "$1" -noout -checkend 86400 >/dev/null || { why="the certificate ends within a day"; return 1; }
     openssl verify -purpose sslserver -untrusted "$1" "$1" >/dev/null 2>&1 \
         || { why="the certificate does not lead to an authority this server trusts"; return 1; }
@@ -114,7 +116,7 @@ restart_until_served() {   # fingerprint
 
 restart_until_listening() {   # address:port
     local i
-    listens() { ss -Hltn | grep -qF " $1 "; }
+    listens() { ss -Hltn | grep -F " $1 " >/dev/null; }
     # FreeSWITCH refuses a stop in the first 10 s of a profile's life
     for i in $(seq 1 30); do
         listens "$1" || break

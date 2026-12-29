@@ -7,6 +7,8 @@
 # Phones and calls on 5061 are cut off; 5060 is not touched. The dial settings are
 # taken out where they are, so changes made in the portal since then stay.
 set -euo pipefail
+# "| grep -q" stops reading at the first match; with pipefail that is an error when the
+# other side has more to say (ss on fs_master: 1,586 lines). So: grep ... >/dev/null
 
 HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 NAME=${SIP_TLS_NAME:-iptsp.cosmocom.net}
@@ -22,7 +24,7 @@ VHOST=/etc/nginx/sites-available/default
 B=${1:-}
 [ -n "$B" ] && [ -d "$B/conf" ] || { echo "usage: rollback.sh /var/backups/switch-sip-tls/<time>"; exit 2; }
 ip=$(getent ahostsv4 "$NAME" | awk 'NR == 1 { print $1 }')
-if ip -4 -o addr show | grep -qF " $ip/"; then role=main; else role=standby; fi
+if ip -4 -o addr show | grep -F " $ip/" >/dev/null; then role=main; else role=standby; fi
 
 # the renewal and the timer first, or their next run would start things again
 if [ -e "/etc/letsencrypt/renewal/$LINEAGE.conf" ]; then
@@ -56,12 +58,12 @@ else
 fi
 "$FS_CLI" -x reloadxml >/dev/null
 for i in $(seq 1 30); do
-    ss -Hltn | grep -qF " $ip:5061 " || break
+    ss -Hltn | grep -F " $ip:5061 " >/dev/null || break
     # FreeSWITCH refuses a stop in the first 10 s of a profile's life
     if [ $((i % 6)) = 1 ]; then "$FS_CLI" -x "sofia profile $PROFILE stop" >/dev/null || true; fi
     sleep 1
 done
-if ss -Hltn | grep -qF " $ip:5061 "; then echo "profile:  $PROFILE still listens on 5061"; exit 1; fi
+if ss -Hltn | grep -F " $ip:5061 " >/dev/null; then echo "profile:  $PROFILE still listens on 5061"; exit 1; fi
 rm -f "$SIP_TLS_DST/agent.pem" "$SIP_TLS_DST/cafile.pem"
 rmdir "$SIP_TLS_DST" "$(dirname "$SIP_TLS_DST")" 2>/dev/null || true
 echo "profile:  $PROFILE stopped, port 5061 is closed"
