@@ -9,6 +9,8 @@ For the profile `internal-tls` (port 5061, see `../sip-tls`).
 | Command | `install.sh` | `install.sh --name ippbx.alaapcloud.gov.bd` |
 
 The text below describes CCL; the differences on BTCL are at the end.
+The CCL switch (`iptsp.cosmocom.net`) uses `sip-tls-cert.sh` too, see
+`../switch-sip-tls`.
 
 ## Why
 
