@@ -1,0 +1,62 @@
+<?xml version="1.0"?>
+<document type="freeswitch/xml">
+<section name="configuration">
+<configuration name="modules.conf"><modules>
+<load module="mod_logfile"/><load module="mod_event_socket"/><load module="mod_sofia"/><load module="mod_commands"/><load module="mod_dptools"/><load module="mod_dialplan_xml"/>@CDRMOD@
+</modules></configuration>
+<configuration name="post_load_modules.conf"><modules></modules></configuration>
+<configuration name="switch.conf">
+<settings>
+<param name="colorize-console" value="false"/><param name="max-db-handles" value="50"/><param name="db-handle-timeout" value="10"/>
+<param name="max-sessions" value="@MAXS@"/><param name="sessions-per-second" value="@SPS@"/><param name="loglevel" value="@LOGLEVEL@"/>
+<param name="core-db-name" value="/mnt/r/core.db"/><param name="initial-event-threads" value="8"/><param name="rtp-start-port" value="16384"/><param name="rtp-end-port" value="32768"/>
+</settings>
+</configuration>
+<configuration name="xml_cdr.conf"><settings><param name="log-dir" value="/mnt/r/xml_cdr"/><param name="log-b-leg" value="true"/><param name="prefix-a-leg" value="true"/><param name="encode" value="true"/></settings></configuration>
+<configuration name="event_socket.conf"><settings><param name="listen-ip" value="127.0.0.1"/><param name="listen-port" value="8021"/><param name="password" value="ClueCon"/></settings></configuration>
+<configuration name="logfile.conf"><settings><param name="rotate-on-hup" value="true"/></settings><profiles><profile name="default"><settings><param name="logfile" value="/mnt/r/freeswitch.log"/><param name="rollover" value="0"/></settings><mappings><map name="all" value="console,debug,info,notice,warning,err,crit,alert"/></mappings></profile></profiles></configuration>
+<configuration name="acl.conf"><network-lists><list name="providers" default="deny"><node type="allow" cidr="127.0.0.9/32"/></list></network-lists></configuration>
+<configuration name="sofia.conf">
+<global_settings><param name="log-level" value="0"/><param name="debug-presence" value="0"/></global_settings>
+<profiles>
+<profile name="internal"><aliases></aliases><gateways></gateways><domains><domain name="all" alias="false" parse="false"/></domains>
+<settings>
+<param name="NDLB-force-rport" value="safe"/><param name="apply-inbound-acl" value="providers"/><param name="apply-nat-acl" value="nat.auto"/><param name="auth-all-packets" value="false"/><param name="auth-calls" value="true"/><param name="auth-subscriptions" value="true"/>
+<param name="challenge-realm" value="auto_to"/><param name="context" value="public"/><param name="debug" value="0"/><param name="dialplan" value="XML"/><param name="dtmf-duration" value="2000"/><param name="dtmf-type" value="rfc2833"/><param name="enable-timer" value="false"/>
+<param name="inbound-codec-negotiation" value="generous"/><param name="inbound-codec-prefs" value="PCMA,PCMU"/><param name="outbound-codec-prefs" value="PCMA,PCMU"/><param name="inbound-reg-force-matching-username" value="true"/><param name="local-network-acl" value="localnet.auto"/><param name="log-auth-failures" value="false"/>
+<param name="manage-presence" value="true"/><param name="manage-shared-appearance" value="true"/><param name="media_hold_timeout" value="1800"/><param name="media_timeout" value="300"/><param name="nonce-ttl" value="60"/><param name="presence-hosts" value="pbx.test,127.0.0.1"/><param name="presence-probe-on-register" value="true"/>
+<param name="rfc2833-pt" value="101"/><param name="rtp-ip" value="127.0.0.1"/><param name="rtp-timer-name" value="soft"/><param name="sip-ip" value="127.0.0.1"/><param name="sip-port" value="5060"/><param name="tls" value="false"/><param name="track-calls" value="false"/><param name="user-agent-string" value="FreeSWITCH"/><param name="watchdog-enabled" value="no"/>
+</settings></profile>
+<profile name="external"><aliases></aliases>
+<gateways><gateway name="op"><param name="username" value="not-used"/><param name="password" value="not-used"/><param name="proxy" value="127.0.0.9:5060"/><param name="register" value="false"/><param name="caller-id-in-from" value="true"/><param name="context" value="public"/></gateway></gateways>
+<domains><domain name="all" alias="false" parse="false"/></domains>
+<settings>
+<param name="apply-inbound-acl" value="providers"/><param name="apply-nat-acl" value="nat.auto"/><param name="auth-calls" value="true"/><param name="auth-subscriptions" value="true"/><param name="context" value="public"/><param name="debug" value="0"/><param name="dialplan" value="XML"/><param name="dtmf-duration" value="2000"/><param name="dtmf-type" value="rfc2833"/><param name="enable-timer" value="false"/>
+<param name="inbound-codec-negotiation" value="generous"/><param name="inbound-codec-prefs" value="PCMA,PCMU"/><param name="outbound-codec-prefs" value="PCMA,PCMU"/><param name="local-network-acl" value="localnet.auto"/><param name="manage-presence" value="true"/><param name="media_hold_timeout" value="1800"/><param name="media_timeout" value="300"/><param name="nonce-ttl" value="60"/>
+<param name="rfc2833-pt" value="101"/><param name="rtp-ip" value="127.0.0.1"/><param name="rtp-timer-name" value="soft"/><param name="session-timeout" value="0"/><param name="sip-ip" value="127.0.0.1"/><param name="sip-port" value="5080"/><param name="suppress-cng" value="true"/><param name="tls" value="false"/><param name="track-calls" value="false"/><param name="user-agent-string" value="FreeSWITCH"/>
+</settings></profile>
+</profiles>
+</configuration>
+</section>
+<section name="dialplan">
+<context name="pbx.test">
+<extension name="refuse403"><condition field="destination_number" expression="^53"><action application="respond" data="403 Forbidden"/><action application="sleep" data="200"/></condition></extension>
+<extension name="refuse486"><condition field="destination_number" expression="^54"><action application="respond" data="486 Busy Here"/></condition></extension>
+<extension name="redirects are not followed" continue="true"><condition field="destination_number" expression="^26"><action application="export" data="nolocal:outbound_redirect_fatal=true"/></condition></extension>
+<extension name="outbound" continue="false"><condition field="destination_number" expression="^(\d+)$">
+<action application="export" data="hold_music=silence"/><action application="set" data="sip_h_accountcode=${accountcode}"/><action application="export" data="call_direction=outbound" inline="true"/><action application="unset" data="call_timeout"/><action application="set" data="hangup_after_bridge=true"/>
+<action application="set" data="effective_caller_id_name=${outbound_caller_id_name}"/><action application="set" data="effective_caller_id_number=${outbound_caller_id_number}"/><action application="set" data="inherit_codec=true"/><action application="set" data="ignore_display_updates=true"/><action application="set" data="callee_id_number=$1"/>
+<action application="set" data="continue_on_fail=1,2,3,6,18,21,27,28,31,34,38,41,42,44,58,88,111,403,501,602,607,809"/>
+<action application="bridge" data="sofia/gateway/op/$1"/>
+<action application="hangup" data="${cond('${bridge_hangup_cause}' == '' ? ${originate_disposition} : ${bridge_hangup_cause})}"/>
+</condition></extension>
+</context>
+<context name="public">
+<extension name="redirects are not followed" continue="true"><condition field="destination_number" expression="^26"><action application="export" data="nolocal:outbound_redirect_fatal=true"/></condition></extension>
+<extension name="to phone"><condition field="destination_number" expression="^(\d+)$"><action application="export" data="hold_music=silence"/><action application="set" data="hangup_after_bridge=true"/><action application="set" data="continue_on_fail=1,2,3,6,18,21,27,28,31,34,38,41,42,44,58,88,111,403,501,602,607,809"/><action application="bridge" data="sofia/internal/$1@127.0.0.7:5060"/><action application="hangup" data="${originate_disposition}"/></condition></extension><extension name="none"><condition><action application="hangup" data="CALL_REJECTED"/></condition></extension></context>
+</section>
+<section name="directory"><domain name="pbx.test"><params><param name="dial-string" value="${sofia_contact(${dialed_user}@${dialed_domain})}"/></params><groups><group name="default"><users>
+<user id="10001"><params><param name="password" value="invented-1"/></params><variables><variable name="user_context" value="pbx.test"/><variable name="accountcode" value="pbx.test"/><variable name="outbound_caller_id_name" value="09600000001"/><variable name="outbound_caller_id_number" value="09600000001"/></variables></user>
+</users></group></groups></domain></section>
+<section name="languages"></section><section name="chatplan"></section>
+</document>

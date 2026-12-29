@@ -1,0 +1,8 @@
+ASAN=1
+CONTROL=1
+CPS=38
+LIB=/tmp/call-leak-test/lib-asan
+MOD=/tmp/call-leak-test/v/newasan/.libs/mod_sofia.so
+N=10
+TH=4
+WAIT=5

@@ -1,0 +1,10 @@
+ASAN=1
+CPS=26
+DD=1000
+DELAY=1:300:1500,2:30:3000,3:300:300,4:300:300,5:300:1500
+KINDS=70
+LIB=/tmp/call-leak-test/lib-asan
+MOD=/tmp/call-leak-test/v/newasan/.libs/mod_sofia.so
+N=900
+TH=4
+WAIT=5

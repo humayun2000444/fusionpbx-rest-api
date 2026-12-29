@@ -1,0 +1,6 @@
+CDR=1
+CPS=52
+MOD=/tmp/call-leak-test/v/old/.libs/mod_sofia.so
+N=80
+TH=1
+WAIT=5
