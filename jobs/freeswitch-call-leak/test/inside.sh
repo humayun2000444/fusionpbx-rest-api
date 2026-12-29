@@ -31,7 +31,7 @@ if [ -z "$API" ]; then python3 ua.py dialer $N $CPS ${KINDS:-all} $DIR; else pyt
 sleep ${WAIT:-6}; fs_cli -x 'show channels count' | grep total; touch cnt/dump.5060 cnt/dump.5080
 for i in $(seq 1 20); do [ -f cnt/list.5060 ] && [ -f cnt/list.5080 ] && break; sleep 0.25; done
 fs_cli -x "lkdump $W/r/trace.bin" | grep -v 'not found' | head -2
-MOD=$MOD python3 analyze.py; echo "RSS $(awk '/VmRSS/ {print int($2/1024)}' /proc/$FS/status) MB, errors in the log: $(grep -acE '\[(ERR|CRIT|ALERT)\]' r/freeswitch.log)"
+cat called.* 2>/dev/null; MOD=$MOD python3 analyze.py; echo "RSS $(awk '/VmRSS/ {print int($2/1024)}' /proc/$FS/status) MB, errors in the log: $(grep -acE '\[(ERR|CRIT|ALERT)\]' r/freeswitch.log)"
 grep -aE '\[(ERR|CRIT|ALERT)\]' r/freeswitch.log | sed -E 's/^.*\[(ERR|CRIT|ALERT)\]/\1/' | sort | uniq -c | sort -rn | head -5 | cut -c1-200
 [ -z "$ASAN" ] || { echo "reports of the memory checker for the calls: $(ls r/asan.* 2>/dev/null | wc -l)"; [ -z "$CONTROL" ] || { fs_cli -x 'lkdump control' >/dev/null 2>&1; sleep 1; echo "control, a deliberate fault: $(cat r/asan.* 2>/dev/null | grep -a -m1 -o 'heap-use-after-free')"; }; }
 [ -z "$CDR" ] || python3 cdr.py r/xml_cdr > cdr.txt

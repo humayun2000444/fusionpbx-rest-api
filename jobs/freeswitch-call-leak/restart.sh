@@ -7,7 +7,7 @@
 #   restart.sh --at 04:00     once, at the next 04:00
 #   restart.sh --cancel       takes a planned restart back
 #
-# If FreeSWITCH does not come up with the corrected module, the old one is put back.
+# If FreeSWITCH does not come up with the new module, the one from before is put back.
 # What happened is in /var/backups/freeswitch-call-leak/restart.log
 set -uo pipefail
 export HOME=/root LC_ALL=C
@@ -58,9 +58,9 @@ state before
 say "FreeSWITCH is started again"
 trap '' HUP PIPE        # goes on when the terminal is closed
 if ! start_again; then
-    say "ATTENTION: it does not come up. The old module goes back"
+    say "ATTENTION: it does not come up. The module from before goes back"
     bash "$BK/rollback.sh" | tee -a "$BK/restart.log"
-    start_again || say "ATTENTION: it does not come up with the old module either. Look at: journalctl -u freeswitch"
+    start_again || say "ATTENTION: it does not come up with that one either. Look at: journalctl -u freeswitch"
 fi
 for n in $(seq 20); do [ -z "$(missing)" ] && break; sleep 2; done
 for p in $(missing); do say "profile $p was not there, starting it: $(fs "sofia profile $p start" | tail -n 1)"; done

@@ -6,7 +6,7 @@ import asyncio, hashlib, random, re, sys, time, collections
 FS = ('127.0.0.1', 5060); random.seed(7)
 KIND = {'10': 'reject 403', '11': 'reject 603', '12': 'reject 404', '13': 'reject 480 cause 16', '14': 'reject 480 cause 31', '15': 'reject 486', '16': 'reject 503',
         '17': '183 then 480 cause 16', '18': '183 then 480 cause 31', '19': '183 then 486', '20': '183 then 403',
-        '30': '183, caller cancels', '31': '180, caller cancels', '32': 'caller cancels at once', '33': 'cancel and reject collide', '34': 'cancel just before the reject',
+        '30': '183, caller cancels', '31': '180, caller cancels', '32': 'caller cancels at once', '33': 'cancel and reject collide', '34': 'cancel just before the reject', '35': 'cancel and answer collide',
         '21': 'redirect 302, then answered', '22': 'redirect 302, then 486', '23': 'provider wants a password', '24': 'redirect 302, caller cancels',
         '25': 'redirect 302 to a number on the PBX', '26': 'redirect 302, not followed', '27': 'redirect 302 without a target',
         '40': 'answer, caller hangs up', '41': 'answer, callee hangs up', '42': 'answer, both hang up',
@@ -15,11 +15,11 @@ KIND = {'10': 'reject 403', '11': 'reject 603', '12': 'reject 404', '13': 'rejec
         '50': 'wrong password', '51': 'no answer to the 407', '52': 'unknown user',
         '60': 'provider silent, caller cancels', '61': 'provider never sends the final reply after CANCEL', '62': 'provider dead', '63': 'BYE to the caller gets lost', '64': 'BYE to the provider gets lost',
         '70': 'random answers and hang-ups at random moments'}
-SLOW = {'60', '61', '62', '63', '64'}; EXTRA = SLOW | {'70'}
+SLOW = {'60', '61', '62', '63', '64'}; EXTRA = SLOW | {'35', '70'}
 CODES = [400, 402, 403, 404, 405, 406, 408, 410, 413, 415, 416, 420, 421, 423, 480, 481, 482, 483, 484, 485, 486, 487, 488, 491, 493, 500, 501, 502, 503, 504, 505, 600, 603, 604, 606, 401, 407]
 UP = {'hung up', 'BYE from PBX'}; T = ' after the transfer'
 WANT = {'10': '403', '11': '603', '12': '404', '13': '480', '14': '480', '15': '486', '16': '503', '17': '480', '18': '480', '19': '486', '20': '403', '21': UP, '22': '486', '23': UP, '24': '487', '25': '486', '26': '302', '27': '302',
-        '30': '487', '31': '487', '32': '487', '33': {'487', '480'}, '34': {'487', '480'}, '40': UP, '41': UP, '42': UP, '44': UP, '45': {'hung up' + T, 'BYE from PBX' + T}, '50': '403', '51': '407, gave up', '52': '403', '53': '403', '54': '486',
+        '30': '487', '31': '487', '32': '487', '33': {'487', '480'}, '34': {'487', '480'}, '35': '487', '40': UP, '41': UP, '42': UP, '44': UP, '45': {'hung up' + T, 'BYE from PBX' + T}, '50': '403', '51': '407, gave up', '52': '403', '53': '403', '54': '486',
         '60': '487', '61': '487', '62': '408', '63': 'BYE from PBX, not answered', '64': UP}
 IN = ['10', '12', '13', '15', '17', '19', '21', '25', '26', '27', '30', '31', '33', '34', '40', '41', '42', '44']
 def hdr(m, n):
@@ -78,6 +78,7 @@ class Operator(asyncio.DatagramProtocol):
             elif k in ('30', '32', '61'): L.call_later(0.01, s.reply, m, a, '183 Session Progress', tag, con, self_sdp)
             elif k in ('33', '34'):
                 L.call_later(0.01, s.reply, m, a, '183 Session Progress', tag, con, self_sdp); L.call_later(0.5 + random.uniform(-0.004, 0.004), s.final, cid, *now['13'])
+            elif k == '35': c['sdp'] = (con, self_sdp); L.call_later(0.01, s.reply, m, a, '183 Session Progress', tag, con, self_sdp)
             elif k == '70':
                 t = 0; R = random.random
                 for _ in range(random.choice((0, 0, 1, 1, 2, 3))):
@@ -103,11 +104,23 @@ class Operator(asyncio.DatagramProtocol):
         elif w[0] == 'SIP/2.0':
             c = s.c.get(cid)
             if c and w[1] == '200' and hdr(m, 'CSeq').endswith('INVITE') and not c.get('held'): c['held'] = 1; s.request(cid, 'ACK'); c['k'] == '70' or L.call_later(random.uniform(0.2, 0.5), s.bye, cid)
+        elif w[0] == 'CANCEL' and s.c.get(cid, {}).get('k') == '35': # the answer was on its way when the CANCEL came
+            if not s.c[cid]['done']: x = [lambda: s.reply(m, a, '200 OK', 'x'), lambda: s.answer35(cid, *s.c[cid]['sdp'])]; random.shuffle(x); x[0](); L.call_later(random.uniform(0, 0.002), x[1])
         elif w[0] == 'CANCEL':
             s.reply(m, a, '200 OK', 'x')
             if s.c.get(cid, {}).get('k') != '61': L.call_later(0.0004, s.final, cid, '487 Request Terminated')
         elif w[0] == 'BYE' and s.c.get(cid, {}).get('k') == '64': pass
-        elif w[0] in ('BYE', 'OPTIONS', 'INFO', 'UPDATE'): L.call_later(0.0004, s.reply, m, a, '200 OK', 'x')
+        elif w[0] in ('BYE', 'OPTIONS', 'INFO', 'UPDATE'):
+            if w[0] == 'BYE' and s.c.get(cid, {}).get('k') == '35': s.count('ended by the PBX')
+            L.call_later(0.0004, s.reply, m, a, '200 OK', 'x')
+    def answer35(s, cid, con, body, n=0): # as the standard wants it: repeats the answer until the ACK; without one it ends the call (here after 4 s, not 32)
+        c = s.c[cid]
+        if n == 0: s.ok(cid, con, body)
+        elif c.get('acked'): s.count('answer confirmed by the PBX'); return
+        elif n > 3: s.count('answer never confirmed, the called party ends the call'); s.bye(cid); return
+        else: s.reply(c['m'], c['a'], '200 OK', c['tag'], con, body)
+        asyncio.get_running_loop().call_later((0.5, 1, 1, 1.5)[n], s.answer35, cid, con, body, n + 1)
+    def count(s, what): s.n[what] += 1; open('called.%s' % s.ip, 'w').write(''.join('  called party: %s %d\n' % (k, v) for k, v in s.n.items() if ' ' in k))
     def ok(s, cid, con, body):
         c = s.c[cid]
         if not c['done']: c['done'] = 1; c['ok'] = 1; s.reply(c['m'], c['a'], '200 OK', c['tag'], con, body)
@@ -161,7 +174,7 @@ class Dialer(asyncio.DatagramProtocol):
         if code < 200:
             if c['tr'] == 'trying' and code > 100:
                 c['tr'] = 'ringing'
-                if c['k'] in ('30', '31', '24', '61'): L.call_later(random.uniform(0.3, 1.5), s.cancel, c)
+                if c['k'] in ('30', '31', '24', '35', '61'): L.call_later(random.uniform(0.3, 1.5), s.cancel, c)
                 if c['k'] == '33': L.call_later(0.49 + random.uniform(-0.004, 0.004), s.cancel, c)
                 if c['k'] == '34': L.call_later(0.49 - random.uniform(0, 0.025), s.cancel, c)
             return

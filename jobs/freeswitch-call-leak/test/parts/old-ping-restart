@@ -1,0 +1,5 @@
+RUN=ping.sh
+PING=change
+SECS=50
+AGAIN=22
+MOD=/tmp/call-leak-test/v/old/.libs/mod_sofia.so

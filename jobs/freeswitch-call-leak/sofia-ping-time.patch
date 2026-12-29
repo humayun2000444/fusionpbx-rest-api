@@ -1,0 +1,16 @@
+diff -ru a/src/mod/endpoints/mod_sofia/sofia.c b/src/mod/endpoints/mod_sofia/sofia.c
+--- a/src/mod/endpoints/mod_sofia/sofia.c	2026-12-30 01:07:05
++++ b/src/mod/endpoints/mod_sofia/sofia.c	2026-12-30 01:07:05
+@@ -6647,6 +6647,12 @@
+ 									 sip_user_status.count, ping_time, sip->sip_to->a_url->url_user, sip->sip_to->a_url->url_host, call_id);
+ 				sofia_glue_execute_sql(profile, &sql, SWITCH_TRUE);
+ 				switch_safe_free(sql);
++			} else {
++				/* The count stays at its maximum, but the time has to be the one of this answer and not of one from long ago. */
++				sql = switch_mprintf("update sip_registrations set ping_time=%d where sip_user='%q' and sip_host='%q' and call_id='%q'",
++									 ping_time, sip->sip_to->a_url->url_user, sip->sip_to->a_url->url_host, call_id);
++				sofia_glue_execute_sql(profile, &sql, SWITCH_TRUE);
++				switch_safe_free(sql);
+ 			}
+ 			if (sip_user_status.count >= sip_user_ping_min) {
+ 				if (strcmp(sip_user_status.status, "Reachable")) {

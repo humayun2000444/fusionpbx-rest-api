@@ -5,7 +5,11 @@ export HOME=/root LC_ALL=C
 MOD=/usr/lib/freeswitch/mod/mod_sofia.so
 BK=/var/backups/freeswitch-call-leak
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 2; }
-kind() { if [ "$(md5sum < "$1" | cut -d' ' -f1)" = "$(cat "$BK/new.md5" 2>/dev/null)" ]; then echo corrected; else echo old; fi; }
+kind() { # the name of a module that install.sh put there, or "old"
+    local m; m=$(md5sum < "$1" | cut -d' ' -f1)
+    if grep -s "^$m " "$BK/versions" | head -n 1 | cut -d' ' -f2- | grep .; then return; fi
+    if [ "$m" = "$(cat "$BK/new.md5" 2>/dev/null)" ]; then echo corrected; else echo old; fi
+}
 echo "module in place:  $(kind "$MOD")"
 pid=$(systemctl show freeswitch -p MainPID --value)
 if [ "${pid:-0}" = 0 ]; then echo "FreeSWITCH is not running"; exit 1; fi
