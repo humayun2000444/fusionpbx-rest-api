@@ -52,6 +52,8 @@ for kind in text boolean; do
   rm -f "$T"/cache/*; touch "$T/running"; is "stored config missing at the start: off" "$(run --off)" 0; is "stored config missing: stored" "$(chat)" "external=false,internal=false"; is "stored config missing: on" "$(run --on)" 0
   rm -f "$T/rescans" "$T/running"
   is "standby: off" "$(run --off)" 0; is "standby: stored" "$(chat)" "external=false,internal=false"; is "standby: nothing re-read" "$([ -e "$T/rescans" ] && echo yes || echo no)" no; is "wrong option" "$(run --abc)" 1
+  b=$(dump); sql -c "alter database fusionpbx set default_transaction_read_only=on"; is "read-only copy, setting there: nothing to do" "$(run --off)" 0; is "read-only copy, setting not there: refuses" "$(run --on)" 1; is "read-only copy: look" "$(run)" 0; is "read-only copy: database as before" "$(dump)" "$b"
+  is "read-only copy: no errors shown" "$(run --off >/dev/null; grep -c ERROR "$T/out")" 0; psql -X -q -h "$T" -U postgres -d postgres -c "set default_transaction_read_only=off" -c "alter database fusionpbx reset default_transaction_read_only"
 done
 is "backups only for the owner" "$(find "$T/backup" -perm /077 | wc -l)" 0
 echo "right: $ok  wrong: $bad"; [ $bad = 0 ]

@@ -4,8 +4,8 @@
 #   sudo bash sip-messages.sh --off    switches text messages off
 #   sudo bash sip-messages.sh --on     switches them on again
 # On a standby node without a running FreeSWITCH only the database is changed; it counts from the next start.
-set -euo pipefail; umask 077; export LC_ALL=C HOME=/root; cd /
-D=$(cd "$(dirname "$0")" && pwd); B=/var/backups/sip-messages; C=/var/cache/fusionpbx
+set -euo pipefail; umask 077; D=$(cd "$(dirname "$0")" && pwd); export LC_ALL=C HOME=/root; cd /
+B=/var/backups/sip-messages; C=/var/cache/fusionpbx
 stop() { echo "ABORT: $*"; exit 1; }
 [ "$(id -u)" = 0 ] || stop "run it with sudo"
 case "${1:-}" in '') M=look;; --off) M=off; V=false;; --on) M=on; V=true;; *) stop "usage: sip-messages.sh [--off|--on]";; esac
@@ -21,6 +21,11 @@ echo "--- database"; show
 if [ $RUN = 1 ]; then echo "--- now"; state; else echo "FreeSWITCH does not run on this node"; fi
 if [ $M = look ]; then [ $RUN = 0 ] || python3 -I "$D/probe.py"; exit 0; fi
 [ "$(q "select count(*) from v_sip_profiles")" -gt 0 ] || stop "no SIP profiles in the database"
+if [ "$(q "select current_setting('transaction_read_only')")" = on ]; then
+  echo "this database is a read-only copy of another server: run the script there, the setting arrives here by itself"
+  n=$(q "select count(*) from v_sip_profiles p where not exists (select 1 from v_sip_profile_settings s where s.sip_profile_uuid=p.sip_profile_uuid and s.sip_profile_setting_name='enable-chat' and s.sip_profile_setting_value='$V' and s.sip_profile_setting_enabled::text='true')")
+  [ "$n" = 0 ] && { echo "it is already here, nothing to do"; exit 0; } || stop "it is not here yet ($n profiles)"
+fi
 
 # save everything first; if anything goes wrong before the new config is accepted, all of it is put back
 t=$(date +%Y%m%d-%H%M%S); install -d -m 700 $B $B/$t; f=$(stored)
