@@ -17,12 +17,14 @@ The script gives Janus `33000-39999`.
 |---|---|
 | `sudo bash webphone-ports.sh` | only looks |
 | `sudo bash webphone-ports.sh --apply` | waits until no web phone call is running (at most 2 hours), then new range, restart of Janus, test |
-| `sudo bash webphone-ports.sh --at 22:00` | does this once at that time |
+| `sudo bash webphone-ports.sh --at 22:00` | does this once at that time (always Bangladesh time, also on a server that runs on UTC) |
 | `sudo bash webphone-ports.sh --cancel` | takes the plan back |
 | `sudo bash webphone-ports.sh --undo` | the range from before |
 
 - Desk phones, softphones and calls between other phones do not notice anything.
   Web phones lose the connection for a few seconds and sign in again by themselves.
+- It waits for every call from or to a web phone, and for video calls between web
+  phones, which FreeSWITCH does not know (taken from the log of Janus).
 - After the restart the script asks Janus for five calls to a listener on the
   machine itself (`porttest.py`: no account, nobody is called) and looks which ports
   it offers. If Janus does not start or offers other ports, the files from before
@@ -31,5 +33,7 @@ The script gives Janus `33000-39999`.
 - The firewall needs no change: Janus and FreeSWITCH are on the same machine.
 - Log and backups: `/var/backups/webphone-ports/`.
 
-Tested with Janus 0.12.0 in a closed network: a call from and to a web phone that goes on, one that
-ends, a call of a desk phone, no start with the new range, undo, plan.
+Tested with Janus 0.12.0 and the settings of two servers in a closed network: a call
+from and to a web phone and a video call that go on, one that ends, a call of a desk
+phone, no start with the new range, undo, plan. Nothing of the self-test reaches the
+PBX, also when the settings name it as proxy.

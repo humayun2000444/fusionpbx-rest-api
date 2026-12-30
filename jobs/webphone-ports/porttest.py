@@ -20,7 +20,7 @@ def calls(n):
     L=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); L.bind(('127.0.0.1',0)); L.settimeout(4); got=[]; s='/%d'%post('',janus='create')['data']['id']
     try:
         ph=[s+'/%d'%post(s,janus='attach',plugin='janus.plugin.sip')['data']['id'] for i in range(n)]
-        for i,h in enumerate(ph): post(h,janus='message',body={'request':'register','type':'guest','username':'sip:porttest%d@127.0.0.1'%i}); event(s,'registered')
+        for i,h in enumerate(ph): post(h,janus='message',body={'request':'register','type':'guest','username':'sip:porttest%d@127.0.0.1'%i,'outbound_proxy':'sip:127.0.0.1:%d'%L.getsockname()[1]}); event(s,'registered')
         time.sleep(1)
         for i,h in enumerate(ph):
             post(h,janus='message',body={'request':'call','uri':'sip:to%d@127.0.0.1:%d'%(i,L.getsockname()[1])},jsep={'type':'offer','sdp':SDP})
