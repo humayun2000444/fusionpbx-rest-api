@@ -26,7 +26,61 @@ const SIP_PROFILE_FIELDS = array(
 );
 
 function sip_profile_valid_name($name) {
-    return is_string($name) && preg_match('/^[A-Za-z0-9_.-]{1,64}$/', $name) === 1;
+    return is_string($name) && rest_is_profile_name($name);
+}
+
+/**
+ * Why a value may not be stored as this profile setting, or null when it may. FusionPBX writes the settings into
+ * sofia.conf and FreeSWITCH acts on them, so they pass the check of everything else this API hands to the switch
+ * (lib/input_validation.php), and "dialplan" one of its own, because it decides what runs on every call of the profile.
+ */
+function sip_profile_value_error($param, $value) {
+    if (strlen($value) > 1024) {
+        return "longer than 1024 characters";
+    }
+    if (strpbrk($value, '<>') !== false) {
+        return "< and > are not allowed";
+    }
+    if (($why = rest_dialplan_data_error($value)) !== null) {
+        return $why;
+    }
+    return strtolower($param) === 'dialplan' ? sip_profile_dialplan_error($value) : null;
+}
+
+/**
+ * The "dialplan" setting is a comma-separated list of dialplans, each "name" or "name:argument". XML and enum look the
+ * number up. "inline" takes the applications to run from its argument ("inline:park",
+ * "inline:m:^:set:process_cdr=false^park"), so each of them has to be one a dialplan may use at all; without an argument
+ * it would run the number the caller dialled as applications. Any other dialplan (lua ...) runs code.
+ */
+function sip_profile_dialplan_error($value) {
+    // FreeSWITCH reads these as quoting when it splits the lists below
+    if (strpbrk($value, "'`\\") !== false) {
+        return "quotes and backslashes are not allowed";
+    }
+    foreach (explode(',', $value) as $dialplan) {
+        $dialplan = trim($dialplan);
+        if (preg_match('/\A(?:XML|enum)\z/i', $dialplan)) {
+            continue;
+        }
+        if (!preg_match('/\Ainline:(.+)\z/i', $dialplan, $m)) {
+            return "expected XML, enum or inline:<applications>";
+        }
+        $applications = $m[1];
+        $separator = ',';
+        // "m:^:" makes ^ the separator of the applications: a comma has already ended this dialplan
+        if (preg_match('/\Am:(.):(.*)\z/', $applications, $m)) {
+            $separator = $m[1];
+            $applications = $m[2];
+        }
+        foreach (explode($separator, $applications) as $application) {
+            $parts = explode(':', trim($application), 2);
+            if (($why = rest_dialplan_app_error($parts[0], isset($parts[1]) ? $parts[1] : '')) !== null) {
+                return $why;
+            }
+        }
+    }
+    return null;
 }
 
 function sip_profile_camel($snake) {
@@ -48,8 +102,8 @@ function sip_profile_esl($command) {
             return trim($response);
         }
     }
-    $output = @shell_exec('/usr/bin/fs_cli -x ' . escapeshellarg($command) . ' 2>&1');
-    return $output === null ? null : trim($output);
+    $output = @rest_fs_cli($command);
+    return is_string($output) ? trim($output) : null;
 }
 
 /** FusionPBX caches the sofia.conf it builds, per FreeSWITCH host; without this a change is never read. */
@@ -147,23 +201,40 @@ function sip_profile_put_setting($database, $profile_uuid, $name, $value, $enabl
               'description' => $description));
 }
 
-/** Named fields plus the free-form "params" object, as name => value. Values are strings; null/empty skips a field. */
+/**
+ * Named fields plus the free-form "params" object, as name => value, or a message when one of them is not allowed.
+ * Values are strings; null/empty skips a field.
+ */
 function sip_profile_requested_params($body) {
     $params = array();
     foreach (SIP_PROFILE_FIELDS as $snake => $param) {
         $value = sip_profile_field($body, $snake);
-        if ($value !== null && $value !== '') {
-            $params[$param] = (string) $value;
+        if ($value === null || $value === '') {
+            continue;
         }
+        if (!is_scalar($value)) {
+            return $param . ": must be a string";
+        }
+        $params[$param] = sip_profile_text($value);
     }
     if (isset($body->params) && (is_object($body->params) || is_array($body->params))) {
         foreach ((array) $body->params as $name => $value) {
-            if (is_string($name) && preg_match('/^[A-Za-z0-9_.-]{1,64}$/', $name) && (is_scalar($value) || $value === null)) {
-                $params[$name] = $value === null ? '' : (string) $value;
+            if (is_string($name) && preg_match('/\A[A-Za-z0-9_.-]{1,64}\z/', $name) && (is_scalar($value) || $value === null)) {
+                $params[$name] = $value === null ? '' : sip_profile_text($value);
             }
         }
     }
+    foreach ($params as $param => $value) {
+        if (($why = sip_profile_value_error($param, $value)) !== null) {
+            return $param . ": " . $why;
+        }
+    }
     return $params;
+}
+
+/** A setting as FreeSWITCH reads it: JSON true and false are the words. */
+function sip_profile_text($value) {
+    return is_bool($value) ? ($value ? 'true' : 'false') : (string) $value;
 }
 
 /** Same shape for list, details and the results of create and update. */

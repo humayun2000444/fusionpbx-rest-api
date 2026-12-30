@@ -35,6 +35,8 @@
 		<param name="auth-calls" value="false"/>
 		<param name="disable-register" value="true"/>
 		<param name="manage-presence" value="false"/>
+		<!-- no SIP text messages, as in every other profile (jobs/sip-messages, which cannot see this one) -->
+		<param name="enable-chat" value="false"/>
 		<param name="inbound-codec-prefs" value="PCMA,PCMU"/>
 		<param name="outbound-codec-prefs" value="PCMA,PCMU"/>
 		<param name="rtp-timer-name" value="soft"/>

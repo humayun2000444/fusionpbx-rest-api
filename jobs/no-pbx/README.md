@@ -15,12 +15,7 @@ gets a profile of its own, `no-pbx`, on a separate IP:port:
     (`profile_dup_clean`), so
     `set_profile_var:destination_number=${sip_req_user}` sets the literal
     text `%{sip_req_user}`. That was tried on 2026-10-25.
-  - RouteSphere today reads `Caller-Destination-Number` and logged
-    `called=null`.
-  - So either RouteSphere falls back to `variable_sip_req_user`, or
-    `no-pbx-xml-handler.lua` serves a static park extension for context
-    `no-pbx-client`. The second costs one small Lua run per call but no
-    database or FusionPBX lookup.
+  - So RouteSphere reads it from `variable_sip_req_user`.
 - RouteSphere controls the parked call over the **event socket** by UUID:
   answer, play, bridge, transfer, hang up.
 - FusionPBX does not know the profile. It is not in Advanced > SIP Profiles,
@@ -47,8 +42,8 @@ when FreeSWITCH starts or a profile is started or rescanned, never per call.
 
 ## Install
 
-    jobs/no-pbx/install.sh 10.9.9.18 5070              # files in place, not live yet
-    jobs/no-pbx/install.sh 10.9.9.18 5070 --restart    # also restarts FreeSWITCH and checks
+    jobs/no-pbx/install.sh 192.0.2.10 5070              # files in place, not live yet
+    jobs/no-pbx/install.sh 192.0.2.10 5070 --restart    # also restarts FreeSWITCH and checks
 
 mod_lua reads `xml-handler-script` only when FreeSWITCH starts, so the first
 install goes live at the next FreeSWITCH restart. **That restart drops every
@@ -62,7 +57,7 @@ runs `sofia profile no-pbx restart` instead. That drops only no-pbx calls.
 
 Then:
 
-    jobs/no-pbx/test-park.py 10.9.9.18 5070
+    jobs/no-pbx/test-park.py 192.0.2.10 5070
 
 It connects to the event socket as RouteSphere will and originates one call
 from the `internal` profile into `no-pbx`. It waits for `CHANNEL_PARK` with
@@ -80,6 +75,10 @@ To allow only RouteSphere's peers, add an access control list named
 `apply-inbound-acl` in the profile, run `install.sh` again, and run
 `fs_cli -x 'sofia profile no-pbx restart'`. That restart drops only no-pbx
 calls.
+
+SIP text messages are off in the profile (`enable-chat=false`), as in all others.
+`jobs/sip-messages` changes the profiles in the database and cannot see this one,
+but it compares all of them, so it only works here because the line is there.
 
 ## RouteSphere on the event socket
 
@@ -113,7 +112,7 @@ One FreeSWITCH has only one event socket listener.
 - Do not change the event socket password without updating `config.conf`.
   FusionPBX's `switch_settings` class ignores `config.conf` and falls back to
   `ClueCon`, which leaves the switch directories blank on the next
-  `upgrade.php --defaults` run (see the mail-VM install notes).
+  `upgrade.php --defaults` run.
 
 ## Call detail records
 
@@ -147,13 +146,12 @@ An upgrade does not touch `/etc/freeswitch/no-pbx` or the wrapper. Check that
 
 ## Tested
 
-On the BTCL mail VM, 2026-10-25: FusionPBX 5.4 (telcobright fork) and
-FreeSWITCH 1.10.12 d8481a9, the same versions as the BTCL PBX. The profile was
-on `10.9.9.18:5070`.
+On a test server, 2026-10-25: FusionPBX 5.4 and FreeSWITCH 1.10.12 d8481a9. The
+profile was on `192.0.2.10:5070`. (`enable-chat` was added on 2026-12-30.)
 
 | Check | Result |
 |---|---|
-| `install.sh 10.9.9.18 5070 --restart` | `no-pbx` RUNNING on 10.9.9.18:5070; `internal` and `external` back on 5060/5080 |
+| `install.sh 192.0.2.10 5070 --restart` | `no-pbx` RUNNING on 192.0.2.10:5070; `internal` and `external` back on 5060/5080 |
 | FusionPBX handler through the wrapper | `xml_locate` for sofia.conf returns external, internal and no-pbx; music on hold loads; GUI login page 200 |
-| `test-park.py 10.9.9.18 5070` | PASS. `CHANNEL_PARK` arrived through the `Caller-Context` filter: context `no-pbx-client`, profile `no-pbx`, `Caller-Dialplan inline:park`, ringing. The call's 76 log lines had 0 `mod_dialplan_xml`/`xml_handler` lines. Hung up cleanly, 0 channels left |
+| `test-park.py 192.0.2.10 5070` | PASS. `CHANNEL_PARK` arrived through the `Caller-Context` filter: context `no-pbx-client`, profile `no-pbx`, `Caller-Dialplan inline:park`, ringing. The call's 76 log lines had 0 `mod_dialplan_xml`/`xml_handler` lines. Hung up cleanly, 0 channels left |
 | Wrapper logic, with stubs | Adds the profile once, never twice, keeps the FusionPBX profiles, leaves other sections alone, and survives an empty answer |

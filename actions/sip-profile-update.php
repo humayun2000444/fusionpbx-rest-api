@@ -24,13 +24,16 @@ function do_action($body) {
     }
 
     $requested = sip_profile_requested_params($body);
+    if (is_string($requested)) {
+        return rest_invalid("setting", $requested);
+    }
     foreach ($requested as $param => $value) {
         sip_profile_put_setting($database, $row['sip_profile_uuid'], $param, $value);
     }
     // a null in "params" removes the setting
     if (isset($body->params) && (is_object($body->params) || is_array($body->params))) {
         foreach ((array) $body->params as $param => $value) {
-            if ($value === null && is_string($param) && preg_match('/^[A-Za-z0-9_.-]{1,64}$/', $param)) {
+            if ($value === null && is_string($param) && preg_match('/\A[A-Za-z0-9_.-]{1,64}\z/', $param)) {
                 $database->execute('DELETE FROM v_sip_profile_settings WHERE sip_profile_uuid = :uuid AND sip_profile_setting_name = :name',
                     array('uuid' => $row['sip_profile_uuid'], 'name' => $param));
             }

@@ -23,7 +23,7 @@ function outbound_route_extra_conditions($body) {
         $condition = (object) $condition;
         $field = isset($condition->field) ? (string) $condition->field : '';
         $expression = isset($condition->expression) ? (string) $condition->expression : '';
-        if (!preg_match('/^(\$\{[A-Za-z0-9_]+\}|[A-Za-z0-9_]+)$/', $field)) {
+        if (!preg_match('/\A(\$\{[A-Za-z0-9_]+\}|[A-Za-z0-9_]+)\z/', $field)) {
             return "invalid condition field: " . $field;
         }
         if ($field === 'destination_number') {
@@ -31,6 +31,13 @@ function outbound_route_extra_conditions($body) {
         }
         if ($expression === '' || strlen($expression) > 255) {
             return "invalid condition expression for " . $field;
+        }
+        // as for destination_pattern: FreeSWITCH expands variables in an expression, and ${system(...)} runs a command
+        if (($why = rest_dialplan_data_error($expression)) !== null) {
+            return "invalid condition expression for " . $field . ": " . $why;
+        }
+        if (strpos($expression, '${') !== false) {
+            return "invalid condition expression for " . $field . ": no \${...} in an expression";
         }
         $conditions[] = array('field' => $field, 'expression' => $expression);
     }

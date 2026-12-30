@@ -8,6 +8,7 @@
  *   description, enabled ("true"/"false", default true)
  *   apply_mode           NONE | START (default: bring it up) | RELOAD_ONLY
  * Without copy_from, sip_ip and sip_port are required and the rest default to a plain profile.
+ * SIP text messages are off (enable-chat=false, see jobs/sip-messages) unless the request or the copied profile sets it.
  */
 require_once __DIR__ . '/sip-profile-helper.php';
 
@@ -24,6 +25,9 @@ function do_action($body) {
     }
 
     $requested = sip_profile_requested_params($body);
+    if (is_string($requested)) {
+        return rest_invalid("setting", $requested);
+    }
     $copy_from = isset($body->copy_from) ? $body->copy_from : (isset($body->copyFrom) ? $body->copyFrom : null);
     $source = null;
     if (!empty($copy_from)) {
@@ -96,6 +100,10 @@ function do_action($body) {
     }
     foreach ($requested as $param => $value) {
         sip_profile_put_setting($database, $profile_uuid, $param, $value);
+    }
+    // jobs/sip-messages only reaches the profiles that exist when it runs; without the setting FreeSWITCH accepts them
+    if (!in_array('enable-chat', array_column(sip_profile_settings($database, $profile_uuid), 'name'), true)) {
+        sip_profile_put_setting($database, $profile_uuid, 'enable-chat', 'false', 'true', 'SIP text messages between phones');
     }
 
     $apply = isset($body->apply_mode) ? $body->apply_mode : (isset($body->applyMode) ? $body->applyMode : 'START');

@@ -39,6 +39,11 @@ function do_action($body) {
         return rest_invalid("destination_pattern", "no \${...} in a pattern");
     }
 
+    $extra_conditions = outbound_route_extra_conditions($body);
+    if (is_string($extra_conditions)) {
+        return rest_invalid("extra_conditions", $extra_conditions);
+    }
+
     // Check if route exists
     $sql = "SELECT dialplan_uuid, dialplan_context, domain_uuid FROM v_dialplans WHERE dialplan_uuid = :dialplan_uuid";
     $parameters = array("dialplan_uuid" => $body->dialplan_uuid);
@@ -129,10 +134,6 @@ function do_action($body) {
     }
 
     // Add or change extra conditions if provided (extra_conditions)
-    $extra_conditions = outbound_route_extra_conditions($body);
-    if (is_string($extra_conditions)) {
-        return array("error" => $extra_conditions, "code" => 400);
-    }
     if (!empty($extra_conditions)) {
         outbound_route_put_conditions($body->dialplan_uuid, $existing["domain_uuid"], $extra_conditions);
     }

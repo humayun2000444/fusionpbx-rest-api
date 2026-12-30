@@ -54,6 +54,11 @@ function do_action($body) {
         return rest_invalid("toll_allow_type", "expected domestic, international, local or empty");
     }
 
+    $extra_conditions = outbound_route_extra_conditions($body);
+    if (is_string($extra_conditions)) {
+        return rest_invalid("extra_conditions", $extra_conditions);
+    }
+
     // Get domain_uuid - use provided or global
     $route_domain_uuid = isset($body->domain_uuid) ? $body->domain_uuid : $domain_uuid;
 
@@ -69,11 +74,6 @@ function do_action($body) {
     }
     if(!$context) {
         $context = "public";
-    }
-
-    $extra_conditions = outbound_route_extra_conditions($body);
-    if (is_string($extra_conditions)) {
-        return array("error" => $extra_conditions, "code" => 400);
     }
 
     // Verify gateway exists
