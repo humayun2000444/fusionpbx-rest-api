@@ -23,9 +23,20 @@ function do_action($body) {
     }
 
     $domain_name = $domain["domain_name"];
+    // written into the conference action's data below
+    if (!rest_is_domain_name($domain_name)) {
+        return array("error" => "Domain name is not usable in a dialplan", "code" => 500);
+    }
+
+    $conference_extension = $body->conference_extension;
+    // Written into the destination_number expression and the conference data: an
+    // extension (no quotes, braces or $), regex-quoted in the expression below -
+    // 1.* would otherwise take every call (2026-12 incident)
+    if (!rest_is_extension($conference_extension)) {
+        return rest_invalid("conference_extension", "expected an extension number");
+    }
 
     // Check if extension already exists
-    $conference_extension = $body->conference_extension;
     $sql = "SELECT conference_uuid FROM v_conferences WHERE domain_uuid = :domain_uuid AND conference_extension = :extension";
     $parameters = array("domain_uuid" => $conf_domain_uuid, "extension" => $conference_extension);
     $database = new database;
@@ -51,14 +62,26 @@ function do_action($body) {
     $conference_enabled = isset($body->conference_enabled) ? ($body->conference_enabled ? "true" : "false") : "true";
     $conference_context = $domain_name;
 
-    // Build the dialplan XML
+    // pin, profile and flags make up the conference action's data, which
+    // FreeSWITCH expands when the call runs - ${system(...)} runs a command (2026-12 incident)
+    if (!empty($conference_pin_number) && !preg_match('/\A[0-9]{1,16}\z/', (string) rest_str($conference_pin_number))) {
+        return rest_invalid("conference_pin_number", "digits only");
+    }
+    if (!preg_match('/\A[A-Za-z0-9._-]{1,64}\z/', (string) rest_str($conference_profile))) {
+        return rest_invalid("conference_profile", "expected a profile name");
+    }
+    if (($why = rest_dialplan_data_error($conference_flags)) !== null) {
+        return rest_invalid("conference_flags", $why);
+    }
+
+    // Build the dialplan XML (the extension regex-quoted: it only matches itself)
     $pin_number = !empty($conference_pin_number) ? '+' . $conference_pin_number : '';
-    $dialplan_xml = "<extension name=\"" . htmlspecialchars($conference_name) . "\" continue=\"\" uuid=\"" . $dialplan_uuid . "\">\n";
-    $dialplan_xml .= "	<condition field=\"destination_number\" expression=\"^" . htmlspecialchars($conference_extension) . "$\">\n";
+    $dialplan_xml = "<extension name=\"" . rest_xml($conference_name) . "\" continue=\"\" uuid=\"" . $dialplan_uuid . "\">\n";
+    $dialplan_xml .= "	<condition field=\"destination_number\" expression=\"^" . rest_xml(preg_quote((string) $conference_extension, '/')) . "$\">\n";
     $dialplan_xml .= "		<action application=\"answer\" data=\"\"/>\n";
     $dialplan_xml .= "		<action application=\"set\" data=\"conference_uuid=" . $conference_uuid . "\" inline=\"true\"/>\n";
-    $dialplan_xml .= "		<action application=\"set\" data=\"conference_extension=" . htmlspecialchars($conference_extension) . "\" inline=\"true\"/>\n";
-    $dialplan_xml .= "		<action application=\"conference\" data=\"" . htmlspecialchars($conference_extension) . "@" . $domain_name . "@" . htmlspecialchars($conference_profile . $pin_number) . "+flags{'" . htmlspecialchars($conference_flags) . "'}\"/>\n";
+    $dialplan_xml .= "		<action application=\"set\" data=\"conference_extension=" . rest_xml($conference_extension) . "\" inline=\"true\"/>\n";
+    $dialplan_xml .= "		<action application=\"conference\" data=\"" . rest_xml($conference_extension) . "@" . rest_xml($domain_name) . "@" . rest_xml($conference_profile . $pin_number) . "+flags{'" . rest_xml($conference_flags) . "'}\"/>\n";
     $dialplan_xml .= "	</condition>\n";
     $dialplan_xml .= "</extension>\n";
 

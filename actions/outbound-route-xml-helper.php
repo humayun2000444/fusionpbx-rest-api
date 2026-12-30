@@ -35,8 +35,9 @@ function generate_dialplan_xml($dialplan_uuid, $dialplan_name, $dialplan_continu
         return null;
     }
 
-    // Build XML
-    $xml = '<extension name="' . htmlspecialchars($dialplan_name) . '" continue="' . $dialplan_continue . '" uuid="' . $dialplan_uuid . '">' . "\n";
+    // Build XML. Every value is escaped: continue="..." used to be written raw,
+    // and a quote there could add a whole <condition>/<action> (2026-12 incident).
+    $xml = '<extension name="' . rest_xml($dialplan_name) . '" continue="' . rest_xml($dialplan_continue) . '" uuid="' . rest_xml($dialplan_uuid) . '">' . "\n";
 
     $conditions = array();
     $actions = array();
@@ -66,8 +67,8 @@ function generate_dialplan_xml($dialplan_uuid, $dialplan_name, $dialplan_continu
             $cond = $group_conditions[$i];
             $is_last_condition = ($i == $condition_count - 1);
 
-            $field = $cond['dialplan_detail_type'];
-            $expression = htmlspecialchars($cond['dialplan_detail_data']);
+            $field = rest_xml($cond['dialplan_detail_type']);
+            $expression = rest_xml($cond['dialplan_detail_data']);
 
             if ($is_last_condition && count($group_actions) > 0) {
                 // Last condition contains the actions
@@ -75,8 +76,8 @@ function generate_dialplan_xml($dialplan_uuid, $dialplan_name, $dialplan_continu
 
                 // Add actions
                 foreach ($group_actions as $action) {
-                    $app = $action['dialplan_detail_type'];
-                    $data = htmlspecialchars($action['dialplan_detail_data']);
+                    $app = rest_xml($action['dialplan_detail_type']);
+                    $data = rest_xml($action['dialplan_detail_data']);
                     $inline = $action['dialplan_detail_inline'];
 
                     $action_xml = "\t\t" . '<action application="' . $app . '" data="' . $data . '"';

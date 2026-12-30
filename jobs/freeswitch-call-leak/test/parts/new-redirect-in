@@ -1,0 +1,8 @@
+CPS=40
+DELAY=1:300:1500,2:30:3000,3:300:300,4:300:300,5:300:1500
+DIR=in
+KINDS=21,25,26,27
+MOD=/tmp/call-leak-test/v/new/.libs/mod_sofia.so
+N=200
+TH=4
+WAIT=4

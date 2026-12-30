@@ -422,7 +422,11 @@ function get_call_center_agent_stats($agent_uuid, $agent_contact, $start_date, $
     if (class_exists('event_socket')) {
         $esl = event_socket::create();
         if ($esl) {
-            // Get agent status from mod_callcenter
+            // Get agent status from mod_callcenter. The stored contact goes into
+            // the ESL command: only a dial string with no spaces is sent.
+            if (!rest_is_dial_string($agent_contact) || preg_match('/\s/', $agent_contact)) {
+                return null;
+            }
             $cmd = "callcenter_config agent list " . $agent_contact;
             $response = event_socket::api($cmd);
 

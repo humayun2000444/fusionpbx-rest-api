@@ -53,6 +53,114 @@ function ivr_normalize_option_param($param, $context) {
     return $param;
 }
 }
+
+/**
+ * The (action, param) an option is stored with: an explicit action, a bare
+ * destination ("100" -> menu-exec-app), or the combined "action:param" form
+ * (e.g. "menu-exec-app:transfer 1001 XML ctx"). The param is what the GUI would
+ * store (adds the "XML <context>" a client may have omitted). Used by both the
+ * check and the insert, so what is checked is exactly what is stored.
+ */
+if (!function_exists('ivr_option_action_param')) {
+function ivr_option_action_param($opt, $context) {
+    $raw_param = isset($opt->param) ? $opt->param : '';
+    if (isset($opt->action) && !empty($opt->action)) {
+        return array($opt->action, ivr_normalize_option_param($raw_param, $context));
+    }
+    if (is_numeric($raw_param)) {
+        return array('menu-exec-app', ivr_normalize_option_param($raw_param, $context));
+    }
+    $options_array = explode(":", $raw_param, 2);
+    return array($options_array[0], ivr_normalize_option_param(
+        isset($options_array[1]) ? $options_array[1] : '', $context));
+}
+}
+
+/**
+ * The 400 reply for the first option that may not be stored, or null when all
+ * may. Checked before anything is written, so a bad option leaves no half-made
+ * menu. The IVR runs a menu-exec-app param as "<app> <data>" with ${...}
+ * expanded, so it gets the checks of a dialplan action (2026-12 incident:
+ * inline Lua ran on calls); the other actions take a sound file or a menu uuid.
+ */
+if (!function_exists('ivr_options_input_error')) {
+function ivr_options_input_error($options, $context) {
+    $actions = array('menu-exec-app', 'menu-play-sound', 'menu-back', 'menu-top', 'menu-sub', 'menu-exit');
+    foreach ($options as $index => $option) {
+        $opt = (object) $option;
+        if (!isset($opt->digits)) {
+            continue;   // not stored
+        }
+        if (isset($opt->param) && rest_str($opt->param) === null) {
+            return rest_invalid("options[" . $index . "].param", "must be a string");
+        }
+        list($action, $param) = ivr_option_action_param($opt, $context);
+        if ($action === '' && $param === '') {
+            continue;   // an empty row: nothing to run
+        }
+        if (!in_array($action, $actions, true)) {
+            return rest_invalid("options[" . $index . "].action", "must be one of " . implode(", ", $actions));
+        }
+        if ($param === '') {
+            continue;
+        }
+        if ($action === 'menu-exec-app') {
+            $app = preg_split('/\s+/', trim($param), 2);
+            $why = rest_dialplan_app_error($app[0], isset($app[1]) ? $app[1] : '');
+        } else {
+            $why = rest_dialplan_data_error($param);
+        }
+        if ($why !== null) {
+            return rest_invalid("options[" . $index . "].param", $why);
+        }
+    }
+    return null;
+}
+}
+
+/**
+ * The 400 reply for the first menu value that may not be written into the
+ * dialplan XML or played / run at call time, or null when all may. FreeSWITCH
+ * expands ${api(...)} in these values even inside escaped XML (2026-12
+ * incident). $v maps field => value; a null value (not sent) is not checked.
+ */
+if (!function_exists('ivr_menu_input_error')) {
+function ivr_menu_input_error($v) {
+    if (isset($v['extension']) && !rest_is_extension($v['extension'])) {
+        return rest_invalid("extension");
+    }
+    if (!empty($v['ringback']) && !rest_is_ringback($v['ringback'])) {
+        return rest_invalid("ringback");
+    }
+    if (!empty($v['exit_app'])) {
+        $why = rest_dialplan_app_error($v['exit_app'], isset($v['exit_data']) ? $v['exit_data'] : '');
+        if ($why !== null) {
+            return rest_invalid("exit_app", $why);
+        }
+    }
+    if (!empty($v['cid_prefix'])
+        && (!rest_is_quotable_text($v['cid_prefix'], 64) || rest_dialplan_data_error($v['cid_prefix']) !== null)) {
+        return rest_invalid("cid_prefix");
+    }
+    // The parts of sound_prefix: $${sounds_dir}/<language>/<dialect>/<voice>
+    foreach (array('language', 'dialect', 'voice') as $field) {
+        if (isset($v[$field]) && $v[$field] !== ''
+            && preg_match('/\A[A-Za-z0-9_-]{1,32}\z/', (string) rest_str($v[$field])) !== 1) {
+            return rest_invalid("language", $field . " must be 1-32 letters, digits, _ or -");
+        }
+    }
+    foreach (array('greet_long', 'greet_short', 'invalid_sound', 'exit_sound') as $field) {
+        if (!empty($v[$field])) {
+            $why = rest_dialplan_data_error($v[$field]);
+            if ($why !== null) {
+                return rest_invalid($field, $why);
+            }
+        }
+    }
+    return null;
+}
+}
+
 /**
  * IVR Update - Updates IVR menu matching FusionPBX GUI behavior
  * Regenerates dialplan_xml and clears cache so changes take effect immediately
@@ -116,6 +224,30 @@ function do_action($body) {
         }
     }
 
+    // What this request sent is checked before anything is written (see
+    // ivr_menu_input_error); stored values are only escaped in the XML below.
+    $ivr_language_parts = isset($body->language) && strpos($body->language, '/') !== false;
+    $ivr_input_error = ivr_menu_input_error(array(
+        "extension" => isset($body->extension) ? $ivr_menu_extension : null,
+        "ringback" => isset($body->ringback) ? $ivr_menu_ringback : null,
+        "exit_app" => (isset($body->exit_app) || isset($body->exit_data)) ? $ivr_menu_exit_app : null,
+        "exit_data" => $ivr_menu_exit_data,
+        "cid_prefix" => isset($body->cid_prefix) ? $ivr_menu_cid_prefix : null,
+        "language" => isset($body->language) ? $ivr_menu_language : null,
+        "dialect" => $ivr_language_parts ? $ivr_menu_dialect : null,
+        "voice" => $ivr_language_parts ? $ivr_menu_voice : null,
+        "greet_long" => isset($body->greet_long) ? $ivr_menu_greet_long : null,
+        "greet_short" => isset($body->greet_short) ? $ivr_menu_greet_short : null,
+        "invalid_sound" => isset($body->invalid_sound) ? $ivr_menu_invalid_sound : null,
+        "exit_sound" => isset($body->exit_sound) ? $ivr_menu_exit_sound : null
+    ));
+    if ($ivr_input_error === null && isset($body->options) && is_array($body->options)) {
+        $ivr_input_error = ivr_options_input_error($body->options, $ivr_menu_context);
+    }
+    if ($ivr_input_error !== null) {
+        return $ivr_input_error;
+    }
+
     // Generate new dialplan UUID if it doesn't exist
     if (empty($dialplan_uuid)) {
         $dialplan_uuid = uuid();
@@ -133,7 +265,8 @@ function do_action($body) {
 
     // Build the dialplan XML exactly like FusionPBX GUI does
     $dialplan_xml = "<extension name=\"" . xml_safe($ivr_menu_name) . "\" continue=\"false\" uuid=\"" . xml_safe($dialplan_uuid) . "\">\n";
-    $dialplan_xml .= "	<condition field=\"destination_number\" expression=\"^" . xml_safe($ivr_menu_extension) . "\$\">\n";
+    // preg_quote: an "extension" such as 1.* must not match every number
+    $dialplan_xml .= "	<condition field=\"destination_number\" expression=\"^" . xml_safe(preg_quote($ivr_menu_extension, '/')) . "\$\">\n";
     $dialplan_xml .= "		<action application=\"ring_ready\" data=\"\"/>\n";
 
     // Add answer action if enabled in settings (like FusionPBX GUI)
@@ -145,7 +278,7 @@ function do_action($body) {
     $dialplan_xml .= "		<action application=\"set\" data=\"hangup_after_bridge=true\"/>\n";
 
     if (!empty($ivr_menu_ringback)) {
-        $dialplan_xml .= "		<action application=\"set\" data=\"ringback=" . $ivr_menu_ringback . "\"/>\n";
+        $dialplan_xml .= "		<action application=\"set\" data=\"ringback=" . xml_safe($ivr_menu_ringback) . "\"/>\n";
     }
 
     if (!empty($ivr_menu_language)) {
@@ -156,7 +289,7 @@ function do_action($body) {
     }
 
     if (!empty($ivr_menu_ringback)) {
-        $dialplan_xml .= "		<action application=\"set\" data=\"transfer_ringback=" . $ivr_menu_ringback . "\"/>\n";
+        $dialplan_xml .= "		<action application=\"set\" data=\"transfer_ringback=" . xml_safe($ivr_menu_ringback) . "\"/>\n";
     }
 
     $dialplan_xml .= "		<action application=\"set\" data=\"ivr_menu_uuid=" . xml_safe($ivr_menu_uuid) . "\"/>\n";
@@ -316,23 +449,8 @@ function do_action($body) {
             if (isset($opt->digits)) {
                 $option_uuid = uuid();
 
-                $raw_param = isset($opt->param) ? $opt->param : '';
-
-                if (isset($opt->action) && !empty($opt->action)) {
-                    $ivr_menu_option_action = $opt->action;
-                    // Store exactly what the GUI would store (adds the
-                    // "XML <context>" a client may have omitted).
-                    $ivr_menu_option_param = ivr_normalize_option_param($raw_param, $ivr_menu_context);
-                } elseif (is_numeric($raw_param)) {
-                    $ivr_menu_option_action = 'menu-exec-app';
-                    $ivr_menu_option_param = ivr_normalize_option_param($raw_param, $ivr_menu_context);
-                } else {
-                    // Parse combined action:param format (e.g., "menu-exec-app:transfer 1001 XML ctx")
-                    $options_array = explode(":", $raw_param, 2);
-                    $ivr_menu_option_action = $options_array[0];
-                    $ivr_menu_option_param = ivr_normalize_option_param(
-                        isset($options_array[1]) ? $options_array[1] : '', $ivr_menu_context);
-                }
+                // Exactly the pair ivr_options_input_error() checked above.
+                list($ivr_menu_option_action, $ivr_menu_option_param) = ivr_option_action_param($opt, $ivr_menu_context);
 
                 $opt_sql = "INSERT INTO v_ivr_menu_options (
                                 ivr_menu_option_uuid,
@@ -469,10 +587,16 @@ function ivr_sync_submenu_parents($database, $parent_uuid, $domain_uuid, $option
  * Clear IVR and dialplan cache so changes take effect immediately
  */
 function clear_ivr_cache($ivr_menu_uuid, $context) {
+    // The context (the domain name, from the database) goes into a cache key
+    // and an ESL command: only a well-formed domain name is used there.
+    $context_ok = rest_is_domain_name($context);
+
     // Use FusionPBX cache class
     if (class_exists('cache')) {
         $cache = new cache;
-        $cache->delete("dialplan:" . $context);
+        if ($context_ok) {
+            $cache->delete("dialplan:" . $context);
+        }
         $cache->delete("configuration:ivr.conf:" . $ivr_menu_uuid);
     }
 
@@ -481,8 +605,10 @@ function clear_ivr_cache($ivr_menu_uuid, $context) {
         $esl = event_socket::create();
         if ($esl) {
             // Clear dialplan cache
-            $command = "memcache delete dialplan." . str_replace(":", ".", $context);
-            event_socket::api($command);
+            if ($context_ok) {
+                $command = "memcache delete dialplan." . str_replace(":", ".", $context);
+                event_socket::api($command);
+            }
 
             // Clear IVR config cache
             $command = "memcache delete configuration.ivr.conf." . $ivr_menu_uuid;

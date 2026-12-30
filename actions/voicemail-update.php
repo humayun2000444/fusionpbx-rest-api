@@ -1,6 +1,11 @@
 <?php
 
 // Update voicemail settings
+//
+// greeting (optional): "default", "none", "greeting:<n>" or "recording:<uuid>",
+// see voicemail-greeting-helper.php. Without it the greeting stays as it is.
+
+require_once __DIR__ . '/voicemail-greeting-helper.php';
 
 $required_params = array('voicemailUuid');
 
@@ -9,7 +14,9 @@ function do_action($body) {
     $database = new database;
 
     // Verify voicemail exists
-    $sql = "SELECT voicemail_uuid, voicemail_id FROM v_voicemails WHERE voicemail_uuid = :uuid";
+    $sql = "SELECT v.voicemail_uuid, v.voicemail_id, v.domain_uuid, d.domain_name
+            FROM v_voicemails v JOIN v_domains d ON d.domain_uuid = v.domain_uuid
+            WHERE v.voicemail_uuid = :uuid";
     $vm = $database->select($sql, array('uuid' => $voicemail_uuid), 'row');
     if (empty($vm)) {
         return array('success' => false, 'message' => 'Voicemail not found');
@@ -39,7 +46,7 @@ function do_action($body) {
         $updates[] = "voicemail_local_after_email = :local_after_email";
         $params['local_after_email'] = $body->localAfterEmail;
     }
-    if (isset($body->greetingId)) {
+    if (isset($body->greetingId) && !isset($body->greeting)) {
         $updates[] = "greeting_id = :greeting_id";
         $params['greeting_id'] = $body->greetingId;
     }
@@ -50,6 +57,17 @@ function do_action($body) {
     if (isset($body->description)) {
         $updates[] = "voicemail_description = :description";
         $params['description'] = $body->description;
+    }
+
+    // Last, because a recording is copied into the box here: every other field has
+    // been read by now, and an error leaves the box as it was.
+    if (isset($body->greeting)) {
+        list($greeting_id, $greeting_error) = voicemail_greeting_resolve($body->greeting, $vm);
+        if ($greeting_error !== null) {
+            return array('success' => false, 'message' => $greeting_error);
+        }
+        $updates[] = "greeting_id = :greeting_id";
+        $params['greeting_id'] = $greeting_id;
     }
 
     if (empty($updates)) {

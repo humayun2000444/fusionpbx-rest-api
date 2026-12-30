@@ -1,0 +1,39 @@
+--- a/app/xml_cdr/resources/service/xml_cdr.php
++++ b/app/xml_cdr/resources/service/xml_cdr.php
+@@ -144,6 +144,22 @@
+ //get the xml_cdr directory
+ 	$xml_cdr_dir = $settings->get('switch', 'log').'/xml_cdr';
+ 
++//refuse to run without the spool directory
++	// 2026-12-09 (BTCL): unattended-upgrades restarted PostgreSQL and this
++	// service in the same second. The settings came back empty, so the
++	// directory became "/xml_cdr"; opendir() failed on every pass, a pass that
++	// finds no files never reaches the database check below that exits, and
++	// all four importers sat "active (running)" for 9 hours retrying
++	// opendir("/xml_cdr") ten times a second while 426,000 CDRs queued.
++	//
++	// Exiting hands the problem to Restart=always (every 10 s), which keeps
++	// trying until the database - and with it this setting - is back.
++	if ($xml_cdr_dir === '/xml_cdr' || !is_dir($xml_cdr_dir) || !is_readable($xml_cdr_dir)) {
++		error_log("xml_cdr: no readable spool directory '".$xml_cdr_dir."' (switch/log setting empty, or the directory is missing) - exiting so systemd can restart this service");
++		@unlink($pid_file);
++		exit(1);
++	}
++
+ //rename the directory
+ 	if (file_exists($xml_cdr_dir.'/failed/invalid_xml')) {
+ 		rename($xml_cdr_dir.'/failed/invalid_xml', $xml_cdr_dir.'/failed/xml');
+@@ -212,6 +228,13 @@
+ 		$sweep_done = false;
+ 		if ($dir_handle === false) {
+ 			$dir_handle = opendir($xml_cdr_dir);
++			//the directory went away or became unreadable while running: exit,
++			//for the reason above, instead of retrying it ten times a second
++			if ($dir_handle === false) {
++				error_log("xml_cdr: cannot open spool directory '".$xml_cdr_dir."' - exiting so systemd can restart this service");
++				@unlink($pid_file);
++				exit(1);
++			}
+ 		}
+ 		if ($dir_handle !== false) {
+ 			while (count($xml_cdr_array) < 100) {

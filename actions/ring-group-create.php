@@ -24,8 +24,14 @@ function do_action($body) {
 
     $domain_name = $domain["domain_name"];
 
-    // Check if extension already exists
     $ring_group_extension = $body->ring_group_extension;
+    // Written into the dialplan's destination_number expression: an extension (no
+    // quotes, braces or $), regex-quoted there below - 1.* would otherwise take every call (2026-12 incident)
+    if (!rest_is_extension($ring_group_extension)) {
+        return rest_invalid("ring_group_extension", "expected an extension number");
+    }
+
+    // Check if extension already exists
     $sql = "SELECT ring_group_uuid FROM v_ring_groups WHERE domain_uuid = :domain_uuid AND ring_group_extension = :extension";
     $parameters = array("domain_uuid" => $rg_domain_uuid, "extension" => $ring_group_extension);
     $database = new database;
@@ -134,10 +140,52 @@ function do_action($body) {
         $ring_group_timeout_data = $rg_to;
     }
 
+    // The ring group Lua (app.lua ring_groups) runs or dials these on every call:
+    // the timeout action as session:execute(app, data); greeting, ringback,
+    // Alert-Info and the caller ID prefixes as data FreeSWITCH expands (where
+    // ${system(...)} runs a command); caller ID name/number, forward target and
+    // members inside a bridge dial string or transfer. Checked before anything
+    // is written (2026-12 incident).
+    if (!empty($ring_group_timeout_app) && ($rg_why = rest_dialplan_app_error($ring_group_timeout_app, $ring_group_timeout_data)) !== null) {
+        return rest_invalid("ring_group_timeout_app", $rg_why);
+    }
+    if (!empty($ring_group_greeting) && ($rg_why = rest_dialplan_data_error($ring_group_greeting)) !== null) {
+        return rest_invalid("ring_group_greeting", $rg_why);
+    }
+    if (!empty($ring_group_ringback) && (rest_dialplan_data_error($ring_group_ringback) !== null || strpbrk((string) $ring_group_ringback, '"<>') !== false)) {
+        return rest_invalid("ring_group_ringback", 'expected a ${variable}, stream or file');
+    }
+    if (!empty($ring_group_distinctive_ring) && ($rg_why = rest_dialplan_data_error($ring_group_distinctive_ring)) !== null) {
+        return rest_invalid("ring_group_distinctive_ring", $rg_why);
+    }
+    foreach (array("ring_group_caller_id_name" => $ring_group_caller_id_name, "ring_group_cid_name_prefix" => $ring_group_cid_name_prefix) as $rg_field => $rg_value) {
+        if (!empty($rg_value) && !rest_is_caller_id_name($rg_value)) {
+            return rest_invalid($rg_field, "no quotes, braces or commas");
+        }
+    }
+    foreach (array("ring_group_caller_id_number" => $ring_group_caller_id_number, "ring_group_cid_number_prefix" => $ring_group_cid_number_prefix) as $rg_field => $rg_value) {
+        if (!empty($rg_value) && !preg_match('/\A\+?[0-9]{0,32}\z/', (string) rest_str($rg_value))) {
+            return rest_invalid($rg_field, "digits only, optionally led by +");
+        }
+    }
+    if (!empty($ring_group_forward_destination) && !rest_is_extension($ring_group_forward_destination)) {
+        return rest_invalid("ring_group_forward_destination", "expected an extension or number");
+    }
+    // Members: an extension/number, or (FusionPBX dials a non-numeric member as
+    // is) a dial string without quotes, braces, commas or | that add variables or legs.
+    foreach ((isset($body->destinations) && is_array($body->destinations)) ? $body->destinations : array() as $dest) {
+        $dest = (array) $dest;
+        $dest_number = isset($dest['destination_number']) ? $dest['destination_number']
+            : (isset($dest['destinationNumber']) ? $dest['destinationNumber'] : null);
+        if (!empty($dest_number) && !rest_is_extension($dest_number)
+            && (rest_dialplan_data_error($dest_number) !== null || strpbrk((string) $dest_number, ",|[]{}<>'\"") !== false)) {
+            return rest_invalid("destination_number", "expected an extension or number, or a plain dial string");
+        }
+    }
 
-    // Build the dialplan XML
+    // Build the dialplan XML (the extension regex-quoted: it only matches itself)
     $dialplan_xml = "<extension name=\"" . htmlspecialchars($ring_group_name) . "\" continue=\"\" uuid=\"" . $dialplan_uuid . "\">\n";
-    $dialplan_xml .= "\t<condition field=\"destination_number\" expression=\"^" . htmlspecialchars($ring_group_extension) . "$\">\n";
+    $dialplan_xml .= "\t<condition field=\"destination_number\" expression=\"^" . rest_xml(preg_quote((string) $ring_group_extension, '/')) . "$\">\n";
     $dialplan_xml .= "\t\t<action application=\"ring_ready\" data=\"\"/>\n";
     $dialplan_xml .= "\t\t<action application=\"set\" data=\"ring_group_uuid=" . $ring_group_uuid . "\"/>\n";
     $dialplan_xml .= "\t\t<action application=\"lua\" data=\"app.lua ring_groups\"/>\n";

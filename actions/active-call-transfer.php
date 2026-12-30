@@ -28,8 +28,26 @@ function do_action($body) {
     }
 
     // Validate UUID format
-    if (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $call_uuid)) {
+    if (!rest_is_uuid($call_uuid)) {
         return ['error' => 'Invalid call UUID format'];
+    }
+
+    // All of these go into "uuid_transfer <uuid> <destination> <dialplan> <context>",
+    // sent over ESL and, as a fallback, through a shell. A newline there starts a
+    // new ESL command, a space adds arguments, and the "inline" dialplan runs the
+    // destination as application:argument pairs (e.g. system:...). Only an
+    // extension/number, the XML dialplan and a plain context name are accepted.
+    if (!rest_is_dial_number($destination)) {
+        return rest_invalid('destination', 'expected an extension or number');
+    }
+    if ($dialplan === null || $dialplan === '') {
+        $dialplan = 'XML';
+    }
+    if (!is_string($dialplan) || strcasecmp($dialplan, 'XML') !== 0) {
+        return rest_invalid('dialplan', 'only XML is supported');
+    }
+    if ($context !== null && $context !== '' && !rest_is_context($context)) {
+        return rest_invalid('context');
     }
 
     try {
@@ -60,7 +78,7 @@ function do_action($body) {
                 if (empty($context)) {
                     $ctx_cmd = "uuid_getvar " . $call_uuid . " context";
                     $context = trim(event_socket_request($fp, 'api ' . $ctx_cmd));
-                    if (empty($context) || strpos($context, '-ERR') !== false) {
+                    if (empty($context) || strpos($context, '-ERR') !== false || !rest_is_context($context)) {
                         $context = 'default';
                     }
                 }
@@ -74,10 +92,10 @@ function do_action($body) {
 
         // Fallback to fs_cli
         if ($result === null) {
-            // Check if call exists
-            $exists_result = @shell_exec("/usr/bin/fs_cli -x 'uuid_exists " . escapeshellarg($call_uuid) . "' 2>&1");
+            // Check if call exists (the whole command is one shell argument)
+            $exists_result = @rest_fs_cli("uuid_exists " . $call_uuid);
             if (!$exists_result) {
-                $exists_result = @shell_exec("fs_cli -x 'uuid_exists " . escapeshellarg($call_uuid) . "' 2>&1");
+                $exists_result = @rest_fs_cli("uuid_exists " . $call_uuid, 'fs_cli');
             }
 
             if (trim($exists_result) !== 'true') {
@@ -92,11 +110,13 @@ function do_action($body) {
                 $context = 'default';
             }
 
-            // Execute transfer
-            $cmd = "uuid_transfer " . escapeshellarg($call_uuid) . " " . escapeshellarg($destination) . " " . $dialplan . " " . $context;
-            $result = @shell_exec("/usr/bin/fs_cli -x '" . $cmd . "' 2>&1");
+            // Execute transfer. The old string put escapeshellarg() output inside
+            // '...', which UNquoted those values, and dialplan/context were not
+            // escaped at all. Now the validated command is one shell argument.
+            $cmd = "uuid_transfer " . $call_uuid . " " . $destination . " " . $dialplan . " " . $context;
+            $result = @rest_fs_cli($cmd);
             if (!$result) {
-                $result = @shell_exec("fs_cli -x '" . $cmd . "' 2>&1");
+                $result = @rest_fs_cli($cmd, 'fs_cli');
             }
         }
 

@@ -3,12 +3,14 @@
 // Generate inter-branch dialplans for all members of a branch group
 // Each domain gets dialplan entries to route calls to other branch domains via prefix
 
+require_once dirname(__FILE__) . '/../lib/branch-scope.php';
+
 $required_params = array("branchGroupUuid");
 
 define('BRANCH_APP_UUID', 'b0555ec4-e7a4-4000-b0a4-000000000001');
 
 function do_action($body) {
-    global $domain_uuid;
+    $caller = branch_caller_domain($body);
 
     $group_uuid = isset($body->branchGroupUuid) ? $body->branchGroupUuid :
                   (isset($body->branch_group_uuid) ? $body->branch_group_uuid : null);
@@ -18,6 +20,12 @@ function do_action($body) {
     }
 
     $database = new database;
+
+    // This writes dialplans into every member domain, so the caller has to be one
+    // of them (or the group's creator) before any of it runs.
+    if (!branch_domain_is_related($database, $group_uuid, $caller)) {
+        return branch_not_related_error();
+    }
 
     // Get branch group
     $group = $database->select(
@@ -38,8 +46,30 @@ function do_action($body) {
         array("group_uuid" => $group_uuid), "all"
     );
 
+    // Each member's prefix, label, domain name and uuid are written into dialplan
+    // XML below, and the branch endpoints that stored them take no token
+    // (lib/branch-scope.php). Leave out - and report - a member whose stored
+    // values could break out of the XML or run something (2026-12 incident).
+    $skipped = array();
+    if (is_array($members)) {
+        $usable = array();
+        foreach ($members as $member) {
+            $why = branch_member_dialplan_error($member);
+            if ($why === null) {
+                $usable[] = $member;
+            } else {
+                $skipped[] = array(
+                    "branchMemberUuid" => $member['branch_member_uuid'],
+                    "domainName" => $member['domain_name'],
+                    "reason" => $why
+                );
+            }
+        }
+        $members = $usable;
+    }
+
     if (!is_array($members) || count($members) < 2) {
-        return array("success" => false, "error" => "At least 2 enabled branch members are needed to generate dialplans");
+        return array("success" => false, "error" => "At least 2 enabled branch members are needed to generate dialplans", "skipped" => $skipped);
     }
 
     $generated = array();
@@ -78,14 +108,15 @@ function do_action($body) {
             // Pattern: prefix + 3-5 digit extension (e.g., 20 + 1001 = 201001)
             $pattern = '^' . $prefix . '(\d{3,5})$';
 
-            $xml .= '<extension name="Branch: ' . $target_label . ' (' . $prefix . 'xxxx)" continue="false">' . "\n";
-            $xml .= '  <condition field="destination_number" expression="' . $pattern . '">' . "\n";
-            $xml .= '    <action application="set" data="domain_name=' . $target_domain . '"/>' . "\n";
-            $xml .= '    <action application="set" data="domain_uuid=' . $target['domain_uuid'] . '"/>' . "\n";
+            // (values checked by branch_member_dialplan_error; escaped for XML on top)
+            $xml .= '<extension name="Branch: ' . rest_xml($target_label) . ' (' . rest_xml($prefix) . 'xxxx)" continue="false">' . "\n";
+            $xml .= '  <condition field="destination_number" expression="' . rest_xml($pattern) . '">' . "\n";
+            $xml .= '    <action application="set" data="domain_name=' . rest_xml($target_domain) . '"/>' . "\n";
+            $xml .= '    <action application="set" data="domain_uuid=' . rest_xml($target['domain_uuid']) . '"/>' . "\n";
             $xml .= '    <action application="set" data="hangup_after_bridge=true"/>' . "\n";
             $xml .= '    <action application="set" data="continue_on_fail=false"/>' . "\n";
-            $xml .= '    <action application="set" data="effective_caller_id_name=[' . $source['branch_label'] . '] ${caller_id_name}"/>' . "\n";
-            $xml .= '    <action application="bridge" data="user/$1@' . $target_domain . '"/>' . "\n";
+            $xml .= '    <action application="set" data="effective_caller_id_name=[' . rest_xml($source['branch_label']) . '] ${caller_id_name}"/>' . "\n";
+            $xml .= '    <action application="bridge" data="user/$1@' . rest_xml($target_domain) . '"/>' . "\n";
             $xml .= '  </condition>' . "\n";
             $xml .= '</extension>' . "\n";
         }
@@ -115,7 +146,7 @@ function do_action($body) {
             "dialplan_order" => "310",
             "dialplan_description" => "Auto-generated inter-branch routing for " . $group['branch_group_name'],
             "dialplan_xml" => $xml,
-            "insert_user" => $domain_uuid
+            "insert_user" => $caller
         );
 
         try {
@@ -196,8 +227,31 @@ function do_action($body) {
         "message" => count($generated) . " domain dialplans generated" . (count($errors) > 0 ? " with " . count($errors) . " errors" : ""),
         "generated" => $generated,
         "errors" => $errors,
+        "skipped" => $skipped,
         "eslReload" => $esl_result
     );
+}
+
+/**
+ * Why a member row may not be written into the inter-branch dialplans, or null
+ * when it may: the prefix must be 1-4 digits, the label (when set) a caller ID
+ * name without quotes, braces or commas, the domain a plain domain name and its
+ * uuid a uuid.
+ */
+function branch_member_dialplan_error($member) {
+    if (!preg_match('/\A\d{1,4}\z/', (string) $member['branch_prefix'])) {
+        return "branch prefix is not 1-4 digits";
+    }
+    if ((string) $member['branch_label'] !== '' && !rest_is_caller_id_name($member['branch_label'])) {
+        return "branch label is not usable as a caller ID name (quotes, braces, commas or too long)";
+    }
+    if (!rest_is_domain_name($member['domain_name'])) {
+        return "domain name is not a plain domain name";
+    }
+    if (!rest_is_uuid($member['domain_uuid'])) {
+        return "domain uuid is not a uuid";
+    }
+    return null;
 }
 
 function reload_freeswitch_xml() {

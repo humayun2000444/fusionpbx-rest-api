@@ -40,13 +40,14 @@ function do_action($body) {
     }
 
     // Regenerate dialplan if not off
+    $regenerated = true;
     if ($new_mode !== 'off' && $existing['enabled'] === 'true') {
         if (!$dialplan_uuid) {
             $dialplan_uuid = uuid();
             $database->execute("UPDATE v_boss_secretary SET dialplan_uuid = :dp WHERE boss_secretary_uuid = :uuid",
                 array("dp" => $dialplan_uuid, "uuid" => $bs_uuid));
         }
-        generate_boss_secretary_dialplan($database, $dialplan_uuid, $db_domain_uuid, $domain_name,
+        $regenerated = generate_boss_secretary_dialplan($database, $dialplan_uuid, $db_domain_uuid, $domain_name,
             $existing['boss_extension'], $existing['secretary_extension'], $new_mode,
             $existing['vip_list'], intval($existing['ring_timeout']),
             $existing['cid_prefix'], $existing['boss_name']);
@@ -57,6 +58,12 @@ function do_action($body) {
     require_once "resources/switch.php";
     $esl = event_socket::create();
     if ($esl) event_socket::api("reloadxml");
+
+    // A stored value failed the dialplan checks (boss-secretary-dialplan.php):
+    // the old dialplan is gone and none was written in its place.
+    if ($regenerated === false) {
+        return array("error" => "Mode saved, but the pair's stored values are not valid for a dialplan; the dialplan was removed, not regenerated");
+    }
 
     return array(
         "success" => true,

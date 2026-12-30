@@ -1,0 +1,287 @@
+diff -ru a/src/mod/endpoints/mod_sofia/mod_sofia.c b/src/mod/endpoints/mod_sofia/mod_sofia.c
+--- a/src/mod/endpoints/mod_sofia/mod_sofia.c	2026-12-29 23:42:39
++++ b/src/mod/endpoints/mod_sofia/mod_sofia.c	2026-12-30 00:23:12
+@@ -380,7 +380,19 @@
+ 	switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_DEBUG, "%s SOFIA DESTROY\n", switch_channel_get_name(channel));
+ 
+ 	if (tech_pvt) {
++		void *data = NULL;
+ 
++		/* An event can still be queued to the session after its thread has looked for the last time. It holds a reference to its
++		 * handle and it can be the event that ends the call, so handle it now, like the events that come after a hangup. (When the
++		 * profile was stopped the stack releases all handles itself.) */
++		while (sofia_test_pflag(tech_pvt->profile, PFLAG_RUNNING) &&
++			   switch_core_session_dequeue_signal_data(session, &data) == SWITCH_STATUS_SUCCESS) {
++			sofia_dispatch_event_t *de = (sofia_dispatch_event_t *) data;
++
++			de->init_session = NULL;
++			sofia_process_dispatch_event(&de);
++		}
++
+ 		if (tech_pvt->proxy_refer_msg) {
+ 			msg_ref_destroy(tech_pvt->proxy_refer_msg);
+ 			tech_pvt->proxy_refer_msg = NULL;
+@@ -421,6 +433,7 @@
+ 	const char *ps_cause = NULL, *use_my_cause;
+ 	const char *gateway_name = NULL;
+ 	sofia_gateway_t *gateway_ptr = NULL;
++	sofia_private_t *sofia_private;
+ 
+ 	if ((gateway_name = switch_channel_get_variable(channel, "sip_gateway_name"))) {
+ 		gateway_ptr = sofia_reg_find_gateway(gateway_name);
+@@ -459,7 +472,9 @@
+ 
+ 	if (!zstr(ps_cause) && (!strncasecmp(ps_cause, "sip:", 4) || !strncasecmp(ps_cause, "sips:", 5))) {
+ 		int new_cause = atoi(sofia_glue_strip_proto(ps_cause));
+-		if (new_cause) {
++		/* sip:200 means that the other leg was answered and is over. Never refuse the INVITE of this leg with a 200: the caller
++		 * would take it for an answer, and nobody would be left to end that call */
++		if (new_cause > 299) {
+ 			switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_DEBUG, "%s Overriding SIP cause %d with %d from the other leg\n",
+ 							  switch_channel_get_name(channel), sip_cause, new_cause);
+ 			sip_cause = new_cause;
+@@ -656,11 +671,23 @@
+ 
+ 	sofia_clear_flag(tech_pvt, TFLAG_IO);
+ 
+-	if (tech_pvt->sofia_private) {
++	/* Keep this lock until the end: as soon as uuid is NULL another thread may destroy the handle, and it needs the lock for that. */
++	switch_mutex_lock(tech_pvt->profile->flag_mutex);
++	if ((sofia_private = tech_pvt->sofia_private)) {
++		nua_handle_t *nh = tech_pvt->nh;
++
+ 		/* set to NULL so that switch_core_session_locate no longer succeeds, but don't lose the UUID in uuid_str so we
+ 		 * can fire events with session UUID */
+-		tech_pvt->sofia_private->uuid = NULL;
++		sofia_private->uuid = NULL;
++
++		if (sofia_private->call_ended && nh && sofia_test_pflag(tech_pvt->profile, PFLAG_RUNNING)) {
++			/* the last event of the call came while we were hanging up, no other event will destroy the handle */
++			tech_pvt->sofia_private = NULL;
++			tech_pvt->nh = NULL;
++			sofia_destroy_call_handle(tech_pvt->profile, nh);
++		}
+ 	}
++	switch_mutex_unlock(tech_pvt->profile->flag_mutex);
+ 
+ 	switch_mutex_unlock(tech_pvt->sofia_mutex);
+ 
+diff -ru a/src/mod/endpoints/mod_sofia/mod_sofia.h b/src/mod/endpoints/mod_sofia/mod_sofia.h
+--- a/src/mod/endpoints/mod_sofia/mod_sofia.h	2026-12-29 23:42:39
++++ b/src/mod/endpoints/mod_sofia/mod_sofia.h	2026-12-30 00:23:12
+@@ -174,6 +174,9 @@
+ 
+ struct sofia_private {
+ 	char uuid_str[SWITCH_UUID_FORMATTED_LENGTH + 1];
++	/* these two sit in the padding before uuid, so the layout of this struct (and of mod_sofia_globals) is unchanged */
++	char call_ended;	/* the last event of the call came while the session was still hanging up */
++	char call_goes_on;	/* number of nua_i_terminated events that are not the last one, because the handle was used again */
+ 	char *uuid;
+ 	char gateway_name[256];
+ 	char auth_gateway_name[256];
+@@ -1266,6 +1269,7 @@
+ char *sofia_glue_gen_contact_str(sofia_profile_t *profile, sip_t const *sip, nua_handle_t *nh, sofia_dispatch_event_t *de, sofia_nat_parse_t *np);
+ void sofia_glue_pause_jitterbuffer(switch_core_session_t *session, switch_bool_t on);
+ void sofia_process_dispatch_event(sofia_dispatch_event_t **dep);
++void sofia_destroy_call_handle(sofia_profile_t *profile, nua_handle_t *nh);
+ void sofia_process_dispatch_event_in_thread(sofia_dispatch_event_t **dep);
+ char *sofia_glue_get_host(const char *str, switch_memory_pool_t *pool);
+ char *sofia_glue_get_host_from_cfg(const char *str, switch_memory_pool_t *pool);
+diff -ru a/src/mod/endpoints/mod_sofia/sofia.c b/src/mod/endpoints/mod_sofia/sofia.c
+--- a/src/mod/endpoints/mod_sofia/sofia.c	2026-12-29 23:42:39
++++ b/src/mod/endpoints/mod_sofia/sofia.c	2026-12-30 00:23:12
+@@ -1461,6 +1461,38 @@
+ 
+ 
+ 
++/*
++ * nua_handle_destroy() ignores a handle that is no longer valid. But two threads that call it at the same moment can both find the
++ * handle valid, and then the stack never releases the memory of the handle.
++ */
++void sofia_destroy_call_handle(sofia_profile_t *profile, nua_handle_t *nh)
++{
++	switch_mutex_lock(profile->flag_mutex);
++	nua_handle_destroy(nh);
++	switch_mutex_unlock(profile->flag_mutex);
++}
++
++/*
++ * nua_i_terminated is the last event of a call, so it is the last chance to destroy the handle of the call.
++ * While the session is alive its own thread takes the events one by one and nua_i_state (terminated) unbinds the handle first.
++ * Without a session the events come from the message queue, where several threads can work on nua_i_state (terminated) and
++ * nua_i_terminated at the same time. Then neither of them destroyed the handle and it stayed in the stack for ever.
++ *
++ * Returns SWITCH_TRUE when the handle has to be destroyed now. If the session is still hanging up, sofia_on_hangup() uses the
++ * handle at this moment; in that case it finds call_ended and destroys the handle when it is done.
++ */
++static switch_bool_t sofia_call_ended(sofia_profile_t *profile, sofia_private_t *sofia_private)
++{
++	switch_bool_t hangup_done;
++
++	switch_mutex_lock(profile->flag_mutex);
++	sofia_private->call_ended = 1;
++	hangup_done = zstr(sofia_private->uuid) ? SWITCH_TRUE : SWITCH_FALSE;
++	switch_mutex_unlock(profile->flag_mutex);
++
++	return hangup_done;
++}
++
+ //sofia_dispatch_event_t *de
+ static void our_sofia_event_callback(nua_event_t event,
+ 						  int status,
+@@ -1475,6 +1507,7 @@
+ 	sofia_gateway_t *gateway = NULL;
+ 	int locked = 0;
+ 	int check_destroy = 1;
++	int last_event = 0;
+ 
+ 	profile->last_sip_event = switch_time_now();
+ 
+@@ -1490,6 +1523,19 @@
+ 
+ 
+ 	if (sofia_private && sofia_private != &mod_sofia_globals.destroy_private && sofia_private != &mod_sofia_globals.keep_private) {
++		if (event == nua_i_terminated && sofia_private->is_call) {
++			switch_mutex_lock(profile->flag_mutex);
++			if (sofia_private->call_goes_on) {
++				sofia_private->call_goes_on--;
++			} else {
++				last_event = 1;
++			}
++			switch_mutex_unlock(profile->flag_mutex);
++		} else if (event == nua_r_cancel && status > 299 && sofia_private->is_call) {
++			/* there was nothing to cancel, for example because the INVITE waits for a password: no nua_i_terminated will come */
++			last_event = 1;
++		}
++
+ 		if (!zstr(sofia_private->gateway_name)) {
+ 			if (!(gateway = sofia_reg_find_gateway(sofia_private->gateway_name))) {
+ 				return;
+@@ -1523,14 +1569,34 @@
+ 					gateway = sofia_reg_find_gateway(tech_pvt->gateway_name);
+ 				}
+ 
++				if (last_event && !tech_pvt->nh) {
++					/* refused before the session took over the handle (too many calls): nobody else will destroy it */
++					sofia_destroy_call_handle(profile, nh);
++					goto done;
++				}
++
+ 				if (channel && switch_channel_down(channel)) {
+ 					switch_log_printf(SWITCH_CHANNEL_SESSION_LOG(session), SWITCH_LOG_DEBUG, "Channel is already hungup.\n");
++					if (last_event && sofia_call_ended(profile, sofia_private)) {
++						if (tech_pvt->nh == nh) {
++							tech_pvt->nh = NULL;
++							tech_pvt->sofia_private = NULL;
++						}
++						sofia_destroy_call_handle(profile, nh);
++					}
+ 					goto done;
+ 				}
+ 			} else {
+ 				/* we can't find the session it must be hanging up or something else, its too late to do anything with it. */
++				if (last_event && sofia_call_ended(profile, sofia_private)) {
++					sofia_destroy_call_handle(profile, nh);
++				}
+ 				return;
+ 			}
++		} else if (last_event) {
++			/* the session is gone, or there was none */
++			sofia_destroy_call_handle(profile, nh);
++			return;
+ 		}
+ 	}
+ 
+@@ -1661,7 +1727,7 @@
+ 	case nua_r_cancel:
+ 		{
+ 			if (status > 299 && nh) {
+-				nua_handle_destroy(nh);
++				sofia_destroy_call_handle(profile, nh);
+ 			}
+ 		}
+ 		break;
+@@ -2105,7 +2171,7 @@
+ 					sofia_reg_release_gateway(gateway);
+ 				}
+ 			} else {
+-				nua_handle_destroy(nh);
++				sofia_destroy_call_handle(profile, nh);
+ 			}
+ 		}
+ 
+@@ -2161,9 +2227,10 @@
+ 
+ 			if (tech_pvt && (tech_pvt->nh == nh)) {
+ 				tech_pvt->nh = NULL;
++				tech_pvt->sofia_private = NULL;	/* it is part of the memory of the handle */
+ 			}
+ 
+-			nua_handle_destroy(nh);
++			sofia_destroy_call_handle(profile, nh);
+ 			nh = NULL;
+ 		}
+ 	}
+@@ -2413,8 +2480,16 @@
+ 					private_object_t *tech_pvt = switch_core_session_get_private(session);
+ 
+ 					if (status == 403) {
++						/* refused before the session took over the handle (login, acl): nobody else will destroy it */
++						int refused = (tech_pvt->nh != nh);
++
+ 						switch_channel_set_flag(channel, CF_NO_CDR);
+ 						switch_channel_hangup(channel, SWITCH_CAUSE_CALL_REJECTED);
++
++						if (refused) {
++							sofia_destroy_call_handle(profile, nh);
++							end++;
++						}
+ 					} else {
+ 						switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_DEBUG, "detaching session %s\n", sofia_private->uuid);
+ 
+@@ -2425,12 +2500,12 @@
+ 							switch_mutex_lock(profile->flag_mutex);
+ 							switch_core_hash_insert_dup_auto_free(profile->chat_hash, tech_pvt->call_id, switch_core_session_get_uuid(session));
+ 							switch_mutex_unlock(profile->flag_mutex);
+-							nua_handle_destroy(nh);
++							sofia_destroy_call_handle(profile, nh);
+ 						} else {
+ 							switch_channel_hangup(channel, SWITCH_CAUSE_DESTINATION_OUT_OF_ORDER);
+ 						}
++						end++;
+ 					}
+-					end++;
+ 				}
+ 
+ 				switch_core_session_rwunlock(session);
+@@ -7236,7 +7311,7 @@
+ 	if (!session && (status == 180 || status == 183 || status == 200)) {
+ 		/* nevermind */
+ 		nua_handle_bind(nh, NULL);
+-		nua_handle_destroy(nh);
++		sofia_destroy_call_handle(profile, nh);
+ 	}
+ }
+ 
+@@ -7471,6 +7546,12 @@
+ 
+ 
+ 			if (tech_pvt->redirected) {
++				if (sofia_private) {
++					/* the next INVITE uses the same handle, so the nua_i_terminated of this one does not end the call */
++					switch_mutex_lock(profile->flag_mutex);
++					sofia_private->call_goes_on++;
++					switch_mutex_unlock(profile->flag_mutex);
++				}
+ 				sofia_glue_do_invite(session);
+ 				goto done;
+ 			}
+@@ -8746,7 +8827,7 @@
+ 
+ 			if (nh) {
+ 				nua_handle_bind(nh, NULL);
+-				nua_handle_destroy(nh);
++				sofia_destroy_call_handle(profile, nh);
+ 			}
+ 		}
+ 

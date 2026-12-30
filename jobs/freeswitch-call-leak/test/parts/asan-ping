@@ -1,0 +1,8 @@
+RUN=ping.sh
+PING=change
+SECS=50
+AGAIN=22
+TH=4
+ASAN=1
+LIB=/tmp/call-leak-test/lib-asan
+MOD=/tmp/call-leak-test/v/newasan/.libs/mod_sofia.so

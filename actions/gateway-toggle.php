@@ -50,6 +50,10 @@ function do_action($body) {
     $new_enabled = ($gateway['enabled'] === 'true') ? 'false' : 'true';
     $profile = !empty($gateway['profile']) ? $gateway['profile'] : 'external';
     $gateway_name = strtolower($gateway['gateway_uuid']);
+    // Both go into ESL and fs_cli shell commands below.
+    if (!rest_is_profile_name($profile) || !rest_is_uuid($gateway_name)) {
+        return array("code" => 500, "error" => "stored profile name of this gateway is not usable");
+    }
 
     $database->execute(
         "UPDATE v_gateways SET enabled = :enabled, update_date = NOW()
@@ -83,11 +87,11 @@ function do_action($body) {
 
     if (!$applied) {
         if ($new_enabled === 'false') {
-            $responses['killgw'] = trim((string) shell_exec(
-                "/usr/bin/fs_cli -x 'sofia profile " . $profile . " killgw " . $gateway_name . "' 2>&1"));
+            $responses['killgw'] = trim((string) rest_fs_cli(
+                "sofia profile " . $profile . " killgw " . $gateway_name));
         }
-        $responses['rescan'] = trim((string) shell_exec(
-            "/usr/bin/fs_cli -x 'sofia profile " . $profile . " rescan' 2>&1"));
+        $responses['rescan'] = trim((string) rest_fs_cli(
+            "sofia profile " . $profile . " rescan"));
         $applied = ($responses['rescan'] !== "");
     }
 

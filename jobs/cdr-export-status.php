@@ -5,8 +5,8 @@
  *   php cdr-export-status.php [--dry-run]
  *
  * Mirrors recording-export-status.php so customers get one consistent story:
- * call records and recordings are both "kept for at least N days", both warn
- * before removal, and neither deletes anything the customer never collected.
+ * call records and recordings are both "kept for at least N days", and both warn
+ * before removal.
  *
  * Two numbers on purpose:
  *
@@ -19,8 +19,16 @@
  */
 
 require_once dirname(__DIR__, 3) . '/resources/require.php';
+require_once dirname(__DIR__) . '/lib/retention_rule.php';
 
-$retention_days = 95;
+$dry_run = in_array('--dry-run', $argv);
+$database = new database;
+
+// The same dates as for recordings, and those of the cleanup on this server.
+$rule           = retention_rule($database);
+$purge_date     = $rule['purge_date'];
+$cutoff         = $rule['cutoff_date'];
+$retention_days = $rule['retention_days'];
 $display_days   = 90;
 if ($retention_days < $display_days) {
     fwrite(STDERR, "REFUSING: retention_days ($retention_days) is below display_days ($display_days). "
@@ -28,16 +36,8 @@ if ($retention_days < $display_days) {
     exit(1);
 }
 
-$dry_run = in_array('--dry-run', $argv);
-$database = new database;
-
-// Month-end purge, like recordings: the real age at deletion is 95-125 days,
-// so "at least 90" is always true.
-$purge_date = date('Y-m-01', strtotime('first day of next month'));
-$cutoff     = date('Y-m-d', strtotime($purge_date . " -{$retention_days} days"));
-
-printf("purge_date=%s keep=%dd tell-customers=%dd cutoff=%s\n",
-    $purge_date, $retention_days, $display_days, $cutoff);
+printf("rule=%s purge_date=%s keep=%dd tell-customers=%dd cutoff=%s\n",
+    $rule['rule'], $purge_date, $retention_days, $display_days, $cutoff);
 
 $domains = $database->select("SELECT domain_uuid, domain_name FROM v_domains ORDER BY domain_name", array(), 'all');
 if (empty($domains)) { fwrite(STDERR, "no domains\n"); exit(1); }

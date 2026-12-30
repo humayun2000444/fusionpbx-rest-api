@@ -1,5 +1,6 @@
 <?php
 $required_params = array("domain_uuid");
+require_once dirname(__DIR__) . '/lib/retention_rule.php';
 
 /**
  * recording-export-profile — everything the portal's retention panel needs, in
@@ -79,6 +80,9 @@ function do_action($body) {
             // so "at least N days" is always true and nobody is surprised by an
             // early deletion. Anything customer-facing must use `days`.
             "policy"         => "at_least_" . $display_days . "_days",
+            // "monthly": all on purgeDate. "daily": each one after `days`, and
+            // purgeDate/cutoffDate say what will be gone a month from now.
+            "rule"           => retention_rule($database)['rule'],
             "days"           => $display_days,
             "keepDays"       => (int) ($status['retention_days'] ?? 95),
             "purgeDate"      => $status['purge_date']  ?? null,

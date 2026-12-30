@@ -1,0 +1,8 @@
+[Unit]
+Description=Give the SIP TLS profile a renewed certificate (see /usr/local/sbin/sip-tls-cert)
+
+[Service]
+Type=oneshot
+# it writes to the journal itself (journalctl -t sip-tls-cert)
+StandardOutput=null
+ExecStart=/usr/local/sbin/sip-tls-cert apply

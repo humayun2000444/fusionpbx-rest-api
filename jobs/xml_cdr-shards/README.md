@@ -48,6 +48,18 @@ demand on an 8-core box.
   from the top let new files near the top jump ahead of older files further
   down, which could wait 13 minutes. Now every file is reached within one sweep.
 
+- `patches/xml_cdr-service-spool-dir-check.patch` makes an importer exit when it
+  has no readable spool directory, at startup or when `opendir()` fails later,
+  so `Restart=always` retries every 10 s. On 2026-12-09 unattended-upgrades
+  restarted PostgreSQL and the importers in the same second. The `switch/log`
+  setting came back empty, and the importers tried `opendir("/xml_cdr")` ten
+  times a second for 9 hours while 426,000 CDRs queued. That costs a little CPU,
+  so the guard's 0-CPU check saw them as busy. The guard now also restarts the
+  importers when no row reaches `v_xml_cdr` while old files wait (check 5b).
+
+  To add it to a box that already runs shards: deploy the guard, then re-run
+  `install.sh` with the same N. It skips the patches that are already applied.
+
 ## A bloated spool directory: compact-spool-dir.sh
 
 ext4 never shrinks a directory. After the 2026-10-22 backlog (1.2M files)

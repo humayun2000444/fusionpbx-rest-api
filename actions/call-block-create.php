@@ -2,6 +2,27 @@
 
 $required_params = array("callBlockNumber");
 
+if (!function_exists('call_block_action_error')) {
+    /**
+     * The block action is run by FusionPBX's call-block script when a blocked
+     * number calls (e.g. session:execute(app, data) / "transfer <data> XML ..."),
+     * so it is held to the same rule as any dialplan action: no system-type
+     * application, no inline or path-based lua, no ${api()} in the data
+     * (2026-12 incident). call_block_action may be "app" or "app:data".
+     */
+    function call_block_action_error($app, $data, $action) {
+        $why = rest_dialplan_app_error($app, $data);
+        if ($why !== null) {
+            return $why;
+        }
+        if ($action !== null && $action !== '') {
+            $parts = explode(':', (string) rest_str($action), 2);
+            return rest_dialplan_app_error($parts[0], isset($parts[1]) ? $parts[1] : '');
+        }
+        return null;
+    }
+}
+
 function do_action($body) {
     global $domain_uuid, $domain_name;
 
@@ -47,6 +68,11 @@ function do_action($body) {
 
     $call_block_description = isset($body->callBlockDescription) ? $body->callBlockDescription :
                              (isset($body->call_block_description) ? $body->call_block_description : '');
+
+    $block_error = call_block_action_error($call_block_app, $call_block_data, $call_block_action);
+    if ($block_error !== null) {
+        return array("success" => false, "error" => "invalid call block action: " . $block_error, "code" => 400);
+    }
 
     // Normalize enabled value
     if ($call_block_enabled === true || $call_block_enabled === 'true' || $call_block_enabled === '1') {
@@ -154,7 +180,8 @@ function do_action($body) {
 
     // Clear dialplan cache and reload
     $domain_result = $database->select("SELECT domain_name FROM v_domains WHERE domain_uuid = :uuid", array("uuid" => $db_domain_uuid), "row");
-    if ($domain_result) {
+    // the name comes from the database and becomes part of a file path: only a plain domain name
+    if ($domain_result && rest_is_domain_name($domain_result['domain_name'])) {
         $cache_file = '/var/cache/fusionpbx/dialplan.' . $domain_result['domain_name'];
         if (file_exists($cache_file)) @unlink($cache_file);
     }

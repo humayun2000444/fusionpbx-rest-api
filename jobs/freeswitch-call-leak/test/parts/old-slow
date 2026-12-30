@@ -1,0 +1,6 @@
+CPS=12
+KINDS=60,61,62,63,64
+MOD=/tmp/call-leak-test/v/old/.libs/mod_sofia.so
+N=25
+TH=4
+WAIT=5

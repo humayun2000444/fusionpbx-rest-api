@@ -19,52 +19,44 @@ function do_action($body) {
     ];
 
     try {
-        // Get event socket settings
-        $event_socket_ip = isset($_SESSION['event_socket_ip_address']) ? $_SESSION['event_socket_ip_address'] : '127.0.0.1';
-        $event_socket_port = isset($_SESSION['event_socket_port']) ? $_SESSION['event_socket_port'] : '8021';
-        $event_socket_password = isset($_SESSION['event_socket_password']) ? $_SESSION['event_socket_password'] : 'ClueCon';
+        // Read the channel list the way FusionPBX's own Active Calls page does
+        // (app/calls_active/calls_active_inc.php): through FusionPBX's event
+        // socket connection, which takes the ESL address and password from
+        // /etc/fusionpbx/config.conf - a file the web server can always read.
+        //
+        // The old code handed event_socket_create() $_SESSION values (never set
+        // for an API call, so 'ClueCon') and then tested is_resource() on its
+        // answer, which has been a bool since FusionPBX 5.1.11 - so it always
+        // fell through to running fs_cli as the web user. That works only while
+        // /etc/fs_cli.conf is readable by www-data; when it was not (the
+        // 2026-12-05 rebuild of the .82 box), every list came back empty, for
+        // every domain, with no error at all.
+        $channels_data = null;
 
-        // Connect to FreeSWITCH event socket
-        if (function_exists('event_socket_create')) {
-            $fp = @event_socket_create($event_socket_ip, $event_socket_port, $event_socket_password);
-        } else {
-            return ['error' => 'event_socket_create function not available'];
+        try {
+            if (class_exists('event_socket') && event_socket::create()->is_connected()) {
+                $answer = event_socket::api('show channels as json');
+                if (is_string($answer)) {
+                    $channels_data = json_decode(trim($answer), true);
+                }
+            }
+        } catch (Throwable $e) {
+            $channels_data = null;   // fall back to fs_cli below
         }
 
-        if (!$fp || !is_resource($fp)) {
-            // Fallback: try using fs_cli
+        // Fallback: fs_cli, which works for the web user only while
+        // /etc/fs_cli.conf is readable by it.
+        if (!is_array($channels_data)) {
             $result = @shell_exec("/usr/bin/fs_cli -x 'show channels as json' 2>&1");
             if (!$result) {
                 $result = @shell_exec("fs_cli -x 'show channels as json' 2>&1");
             }
+            $channels_data = $result ? json_decode($result, true) : null;
+        }
 
-            if (!$result) {
-                return ['error' => 'Failed to connect to FreeSWITCH event socket and fs_cli failed'];
-            }
-
-            $channels_data = json_decode($result, true);
-        } else {
-            // Get active channels using 'show channels as json'
-            $cmd = "show channels as json";
-            $result = event_socket_request($fp, 'api ' . $cmd);
-
-            if ($result) {
-                $channels_data = json_decode($result, true);
-            }
-
-            // Also get bridged calls info
-            $calls_cmd = "show calls as json";
-            $calls_result = event_socket_request($fp, 'api ' . $calls_cmd);
-
-            if ($calls_result) {
-                $bridged_calls_data = json_decode($calls_result, true);
-                if (isset($bridged_calls_data['rows'])) {
-                    $response['bridged_calls'] = $bridged_calls_data['rows'];
-                    $response['bridged_call_count'] = $bridged_calls_data['row_count'] ?? count($bridged_calls_data['rows']);
-                }
-            }
-
-            fclose($fp);
+        // Neither way worked: say so, instead of answering "no calls".
+        if (!is_array($channels_data)) {
+            return ['error' => 'Could not read the channel list from FreeSWITCH'];
         }
 
         // Process channels data

@@ -83,6 +83,10 @@ function do_action($body) {
     // Loop through SIP profiles and get registrations
     foreach ($sip_profiles as $profile) {
         $profile_name = $profile['sip_profile_name'];
+        // The name goes into an ESL command and an fs_cli shell command.
+        if (!rest_is_profile_name($profile_name)) {
+            continue;
+        }
 
         // Get sofia status for this profile
         $cmd = "api sofia xmlstatus profile '" . $profile_name . "' reg";
@@ -177,10 +181,14 @@ function get_registrations_via_cli($sip_profiles, $domain_filter, $show) {
 
     foreach ($sip_profiles as $profile) {
         $profile_name = $profile['sip_profile_name'];
+        // The name goes into an ESL command and an fs_cli shell command.
+        if (!rest_is_profile_name($profile_name)) {
+            continue;
+        }
 
         // Use fs_cli to get registration data
-        $cmd = "/usr/bin/fs_cli -x \"sofia xmlstatus profile '" . escapeshellarg($profile_name) . "' reg\" 2>&1";
-        $xml_response = shell_exec($cmd);
+        // (escapeshellarg inside "..." left $(...) and backticks live)
+        $xml_response = rest_fs_cli("sofia xmlstatus profile '" . $profile_name . "' reg");
 
         if (empty($xml_response) || strpos($xml_response, 'Invalid Profile') !== false) {
             continue;

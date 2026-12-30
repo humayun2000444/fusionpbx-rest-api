@@ -62,6 +62,13 @@ function do_action($body) {
     }
     $gateway_domain_uuid = $resolved["domain_uuid"];
 
+    // The profile goes into "sofia profile <profile> rescan", over ESL and in a
+    // shell command; it has to be a sofia profile this switch has.
+    $profile = isset($body->profile) ? $body->profile : "external";
+    if (!rest_sofia_profile_exists($profile)) {
+        return rest_invalid('profile', 'not a SIP profile on this switch');
+    }
+
     // Check if gateway name already exists
     $sql = "SELECT gateway_uuid FROM v_gateways WHERE gateway = :gateway";
     $parameters["gateway"] = $body->gateway;
@@ -120,16 +127,13 @@ function do_action($body) {
     $parameters["channels"] = isset($body->channels) ? $body->channels : 0;
     $parameters["extension_in_contact"] = isset($body->extension_in_contact) ? $body->extension_in_contact : null;
     $parameters["context"] = isset($body->context) ? $body->context : "public";
-    $parameters["profile"] = isset($body->profile) ? $body->profile : "external";
+    $parameters["profile"] = $profile;
     $parameters["hostname"] = isset($body->hostname) ? $body->hostname : null;
     $parameters["enabled"] = isset($body->enabled) ? $body->enabled : "true";
     $parameters["description"] = isset($body->description) ? $body->description : null;
 
     $database = new database;
     $database->execute($sql, $parameters);
-
-    // Get the profile for reload
-    $profile = isset($body->profile) ? $body->profile : "external";
 
     $reload_output = "";
     $reload_success = false;
@@ -160,9 +164,9 @@ function do_action($body) {
 
     // Fallback to fs_cli if event socket failed
     if (!$reload_success) {
-        $reload_output = shell_exec("/usr/bin/fs_cli -x 'sofia profile " . $profile . " rescan' 2>&1");
+        $reload_output = rest_fs_cli("sofia profile " . $profile . " rescan");
         usleep(500000);
-        shell_exec("/usr/bin/fs_cli -x 'reloadxml' 2>&1");
+        rest_fs_cli("reloadxml");
         $reload_success = ($reload_output !== null && strpos($reload_output, 'err') === false);
     }
 

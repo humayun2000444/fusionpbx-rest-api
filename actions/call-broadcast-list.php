@@ -37,12 +37,14 @@ function do_action($body) {
                 broadcast_retry_interval,
                 broadcast_retry_causes,
                 broadcast_status,
-                broadcast_last_run,
+                CAST(broadcast_last_run AS timestamptz) AS broadcast_last_run,
                 broadcast_pacing_mode,
                 broadcast_dial_ratio,
                 broadcast_current_dial_ratio,
                 broadcast_max_abandon_rate,
-                broadcast_total_answered,
+                (SELECT COUNT(*) FROM v_call_broadcast_leads l
+                 WHERE l.call_broadcast_uuid = v_call_broadcasts.call_broadcast_uuid
+                 AND l.lead_status IN ('answered', 'completed')) AS broadcast_total_answered,
                 broadcast_total_abandoned,
                 insert_date,
                 update_date,

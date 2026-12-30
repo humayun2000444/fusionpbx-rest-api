@@ -1,5 +1,7 @@
 <?php
 
+require_once dirname(__DIR__) . '/lib/call_broadcast.php';
+
 $required_params = array("callBroadcastUuid");
 
 function do_action($body) {
@@ -43,7 +45,7 @@ function do_action($body) {
                 broadcast_retry_interval,
                 broadcast_schedule_enabled,
                 broadcast_schedule_type,
-                broadcast_last_run,
+                CAST(broadcast_last_run AS timestamptz) AS broadcast_last_run,
                 insert_date,
                 update_date
             FROM v_call_broadcasts
@@ -60,7 +62,7 @@ function do_action($body) {
 
     // 2. Lead status summary counts
     $sql_summary = "SELECT lead_status, COUNT(*) as count
-                    FROM v_call_broadcast_leads
+                    FROM " . broadcast_leads_now() . "
                     WHERE call_broadcast_uuid = :broadcast_uuid AND domain_uuid = :domain_uuid
                     GROUP BY lead_status";
     $summary_rows = $database->select($sql_summary, array(
@@ -84,23 +86,24 @@ function do_action($body) {
         }
     }
 
-    // 3. CDR stats from v_call_broadcast_leads (calls that have duration data)
+    // 3. Call results. Dialled is every number called at least once: the unanswered ones used to be left out,
+    // which made the answer rate 100% whatever happened.
     $sql_cdr_stats = "SELECT
                 COUNT(*) as total_dialed,
                 COUNT(CASE WHEN lead_status = 'answered' OR lead_status = 'completed' THEN 1 END) as total_answered,
                 COUNT(CASE WHEN lead_status = 'no_answer' THEN 1 END) as total_no_answer,
                 COUNT(CASE WHEN lead_status = 'busy' THEN 1 END) as total_busy,
                 COUNT(CASE WHEN lead_status = 'failed' THEN 1 END) as total_failed,
-                COALESCE(SUM(CASE WHEN billsec > 0 THEN billsec ELSE 0 END), 0) as total_talk_seconds,
-                COALESCE(AVG(CASE WHEN billsec > 0 THEN billsec END), 0) as avg_talk_seconds,
-                COALESCE(MAX(CASE WHEN billsec > 0 THEN billsec END), 0) as max_talk_seconds,
-                COALESCE(MIN(CASE WHEN billsec > 0 THEN billsec ELSE NULL END), 0) as min_talk_seconds,
+                COALESCE(SUM(CASE WHEN lead_status IN ('answered', 'completed') THEN billsec END), 0) as total_talk_seconds,
+                COALESCE(AVG(CASE WHEN lead_status IN ('answered', 'completed') THEN billsec END), 0) as avg_talk_seconds,
+                COALESCE(MAX(CASE WHEN lead_status IN ('answered', 'completed') THEN billsec END), 0) as max_talk_seconds,
+                COALESCE(MIN(CASE WHEN lead_status IN ('answered', 'completed') THEN billsec END), 0) as min_talk_seconds,
                 COALESCE(SUM(CASE WHEN call_duration > 0 THEN call_duration ELSE 0 END), 0) as total_call_seconds,
                 COALESCE(AVG(CASE WHEN call_duration > 0 THEN call_duration END), 0) as avg_call_seconds
-            FROM v_call_broadcast_leads
+            FROM " . broadcast_leads_now() . "
             WHERE call_broadcast_uuid = :broadcast_uuid
             AND domain_uuid = :domain_uuid
-            AND lead_status NOT IN ('pending', 'retry_pending', 'skipped')";
+            AND attempts > 0";
 
     $cdr_stats = $database->select($sql_cdr_stats, array(
         "broadcast_uuid" => $call_broadcast_uuid,
@@ -109,7 +112,7 @@ function do_action($body) {
 
     // 4. Currently active calls (calling state)
     $sql_active = "SELECT phone_number, last_attempt_at
-                   FROM v_call_broadcast_leads
+                   FROM " . broadcast_leads_now() . "
                    WHERE call_broadcast_uuid = :broadcast_uuid
                    AND domain_uuid = :domain_uuid
                    AND lead_status = 'calling'
@@ -122,7 +125,7 @@ function do_action($body) {
 
     // 5. Hangup cause breakdown
     $sql_hangup = "SELECT hangup_cause, COUNT(*) as count
-                   FROM v_call_broadcast_leads
+                   FROM " . broadcast_leads_now() . "
                    WHERE call_broadcast_uuid = :broadcast_uuid
                    AND domain_uuid = :domain_uuid
                    AND hangup_cause IS NOT NULL AND hangup_cause != ''
@@ -139,7 +142,7 @@ function do_action($body) {
                 COUNT(CASE WHEN attempts > 1 THEN 1 END) as retried_leads,
                 COALESCE(SUM(attempts), 0) as total_attempts,
                 COALESCE(MAX(attempts), 0) as max_attempts_used
-            FROM v_call_broadcast_leads
+            FROM " . broadcast_leads_now() . "
             WHERE call_broadcast_uuid = :broadcast_uuid
             AND domain_uuid = :domain_uuid";
     $retry_stats = $database->select($sql_retry, array(
@@ -152,7 +155,7 @@ function do_action($body) {
                 date_trunc('minute', last_attempt_at) as minute_bucket,
                 COUNT(*) as calls,
                 COUNT(CASE WHEN lead_status IN ('answered', 'completed') THEN 1 END) as answered
-            FROM v_call_broadcast_leads
+            FROM " . broadcast_leads_now() . "
             WHERE call_broadcast_uuid = :broadcast_uuid
             AND domain_uuid = :domain_uuid
             AND last_attempt_at IS NOT NULL

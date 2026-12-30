@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/busy-announcement-helper.php';
+
 $required_params = array();
 
 function do_action($body) {
@@ -47,6 +49,9 @@ function do_action($body) {
         $extensions = array();
     }
 
+    // The busy announcement is an Extension Setting, not a v_extensions column
+    $busy = busy_announcement_values($cf_domain_uuid);
+
     // Format the response
     $result = array();
     foreach ($extensions as $ext) {
@@ -69,7 +74,8 @@ function do_action($body) {
             "forwardUserNotRegisteredEnabled" => $ext["forward_user_not_registered_enabled"] === "true",
             "forwardUserNotRegisteredDestination" => $ext["forward_user_not_registered_destination"],
             "followMeEnabled" => $ext["follow_me_enabled"] === "true",
-            "followMeUuid" => $ext["follow_me_uuid"]
+            "followMeUuid" => $ext["follow_me_uuid"],
+            "busyAnnouncement" => isset($busy[$ext["extension_uuid"]]) ? $busy[$ext["extension_uuid"]] : ""
         );
     }
 

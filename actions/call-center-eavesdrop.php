@@ -31,8 +31,12 @@ function do_action($body) {
     if (!in_array($mode, array('listen', 'whisper', 'barge'))) {
         return array('error' => 'Invalid mode. Use: listen, whisper, or barge');
     }
-    if (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $call_uuid)) {
+    if (!rest_is_uuid($call_uuid)) {
         return array('error' => 'Invalid call UUID format');
+    }
+    // Dialled as user/<listen_ext>@<domain> in an originate command.
+    if (!rest_is_extension($listen_ext)) {
+        return rest_invalid('listenExtension', 'expected an extension');
     }
 
     // Get domain name
@@ -43,6 +47,9 @@ function do_action($body) {
         return array('error' => 'Domain not found for domain_uuid: ' . $domain_uuid_req);
     }
     $domain_name = $domain['domain_name'];
+    if (!rest_is_domain_name($domain_name)) {
+        return array('error' => 'domain name of this domain is not usable', 'code' => 500);
+    }
 
     // Connect ESL
     $esl = event_socket::create();
@@ -54,6 +61,10 @@ function do_action($body) {
     // Call center session_uuid is a loopback channel — uuid_exists returns false for it.
     // Use uuid_getvar bridge_uuid to find the real bridged SIP channel.
     $eavesdrop_uuid = resolve_eavesdrop_uuid($call_uuid);
+    // It is read back from the switch and pasted into &eavesdrop(...)/&three_way(...).
+    if ($eavesdrop_uuid && !rest_is_uuid($eavesdrop_uuid)) {
+        $eavesdrop_uuid = null;
+    }
 
     if (!$eavesdrop_uuid) {
         return array(

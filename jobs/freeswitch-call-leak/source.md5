@@ -1,0 +1,11 @@
+ef2ed46af817f61d42610b2efbf05f15  mod_sofia.c
+7dd6b1153b9aef7048b8690f6aaaec07  mod_sofia.h
+86d3ec4c793a82061290671731c0421f  rtp.c
+d6b8138da43350b07cf63aa16e432f22  sip-dig.c
+8432c6705513dbbd171e4cc60066641f  sip-dig.h
+ad56ef14d616f0151ea3f11b293de058  sofia.c
+145c24560d88acbc28d350fc8e634a62  sofia_glue.c
+3e58060a83595dac5aa61b5252e71acf  sofia_json_api.c
+0953e247c616d282fe07ca69caa04e24  sofia_media.c
+a890304ce19e92c8b00a8c9c23b56761  sofia_presence.c
+9c3740d1841a680df91b7a2daef64d22  sofia_reg.c

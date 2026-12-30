@@ -35,13 +35,17 @@ function do_action($body) {
 
     foreach ($sip_profiles as $profile) {
         $profile_name = $profile['sip_profile_name'];
+        // The name goes into an ESL command and an fs_cli shell command.
+        if (!rest_is_profile_name($profile_name)) {
+            continue;
+        }
         $count = 0;
 
         if ($esl) {
             $xml_response = trim(event_socket::api("sofia xmlstatus profile '" . $profile_name . "' reg"));
         } else {
-            $cmd = "/usr/bin/fs_cli -x \"sofia xmlstatus profile '" . escapeshellarg($profile_name) . "' reg\" 2>&1";
-            $xml_response = shell_exec($cmd);
+            // (escapeshellarg inside "..." left $(...) and backticks live)
+            $xml_response = rest_fs_cli("sofia xmlstatus profile '" . $profile_name . "' reg");
         }
 
         if (empty($xml_response) || $xml_response == "Invalid Profile!") {

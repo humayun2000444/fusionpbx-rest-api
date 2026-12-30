@@ -68,6 +68,14 @@ function do_action($body) {
         'entityLabel' => array('entity_label','s'),
     );
 
+    // Columns oc_originate() puts into the originate command for every call: refuse anything that could
+    // inject into it (2026-12 incident). The rest are numbers, flags, or never reach a command.
+    $originate_checks = array(
+        'caller_id_name' => array('rest_is_caller_id_name', 'printable text without quotes, brackets or commas'),
+        'caller_id_number' => array('rest_is_caller_id_number', 'digits, optionally led by +'),
+        'default_support_number' => array('rest_is_dial_number', 'an extension or phone number'),
+    );
+
     $cols = array(); $params = array('domain_uuid' => $d);
     foreach ($map as $key => $spec) {
         if (!isset($body->$key)) continue;
@@ -76,6 +84,9 @@ function do_action($body) {
         if ($type === 'b') $v = ($v === true || $v === 'true' || $v === 1 || $v === '1') ? 'true' : 'false';
         elseif ($type === 'i') $v = intval($v);
         else $v = (string)$v;
+        if ($v !== '' && isset($originate_checks[$col]) && !$originate_checks[$col][0]($v)) {
+            return array("success" => false) + rest_invalid($key, $originate_checks[$col][1]);
+        }
         $cols[$col] = $v;
         $params[$col] = $v;
     }

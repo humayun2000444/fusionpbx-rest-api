@@ -1,0 +1,72 @@
+#!/bin/bash
+#
+# /etc/cron.daily/fusionpbx-backup - daily dump of the FusionPBX database, the
+# same file on both CCL nodes. From rest_api jobs/db-backup.
+#
+# - The password is read from FusionPBX's own configuration. A copy of it in this
+#   file went stale on .105, and the dumps there were empty for weeks.
+# - A dump gets its name only when pg_dump has finished without an error, and old
+#   dumps are deleted only after that. A failing backup never eats the good ones.
+# - On the standby a dump can be cancelled because it is in the way of changes
+#   arriving from the primary. conf.d/standby-dump.conf gives it 15 minutes, and
+#   it is tried again.
+set -uo pipefail
+
+DIR=${BACKUP_DIR:-/var/backups/fusionpbx}
+CONF=${FUSIONPBX_CONF:-/etc/fusionpbx/config.conf}
+TRIES=3
+PAUSE=${BACKUP_PAUSE:-60}
+# Also pack the FusionPBX files and FreeSWITCH settings into a .tgz? install.sh
+# keeps what the node did before (.105: true, .109: false).
+package=false
+
+PG=$DIR/postgresql
+now=$(date +%Y-%m-%d)
+dump=$PG/fusionpbx_pgsql_$now.sql          # pg_dump's own format; restore with pg_restore
+say() { echo "$*"; logger -t fusionpbx-backup -- "$*" 2>/dev/null || true; }
+setting() { sed -n "s/^[[:space:]]*database\.0\.$1[[:space:]]*=[[:space:]]*//p" "$CONF" | head -1 | sed 's/[[:space:]]*$//'; }
+
+mkdir -p "$PG" || exit 1
+PGPASSWORD=$(setting password); export PGPASSWORD
+user=$(setting username)
+bad=0
+
+#-- the database -------------------------------------------------------------
+done_=0
+for try in $(seq 1 $TRIES); do
+    if pg_dump -Fc --host=127.0.0.1 --port=5432 -U "${user:-fusionpbx}" fusionpbx --schema=public -f "$dump.part" 2> "$PG/last-dump.log" \
+        && pg_restore -l "$dump.part" > /dev/null 2>> "$PG/last-dump.log"; then
+        done_=1; break
+    fi
+    say "database dump, try $try of $TRIES failed: $(grep -m1 -iE 'error|fatal|no password' "$PG/last-dump.log" || tail -1 "$PG/last-dump.log")"
+    [ "$try" = "$TRIES" ] || sleep "$PAUSE"
+done
+if [ $done_ = 1 ]; then
+    mv -f "$dump.part" "$dump"
+    say "database dump done: $dump, $(du -h "$dump" | cut -f1)"
+    find "$PG" -maxdepth 1 -type f -name 'fusionpbx_pgsql_*' \( -mtime +4 -o -size 0 \) -delete
+else
+    say "NO DATABASE DUMP TODAY. The older dumps in $PG were kept"
+    [ -e "$dump.part" ] && unlink "$dump.part"
+    bad=1
+fi
+
+#-- the files ------------------------------------------------------------------
+if [ "$package" = true ]; then
+    tgz=$DIR/backup_$now.tgz
+    with_dump=(); [ $done_ = 1 ] && with_dump=("$dump")
+    tar --exclude='/var/lib/freeswitch/recordings/*/archive' -zcf "$tgz.part" "${with_dump[@]+"${with_dump[@]}"}" \
+        ${BACKUP_FILES:-/var/www/fusionpbx /usr/share/freeswitch/scripts /var/lib/freeswitch/storage /var/lib/freeswitch/recordings /etc/fusionpbx /etc/freeswitch /usr/share/freeswitch/sounds/music/} 2> "$DIR/last-tar.log"
+    rc=$?
+    # 1 = a file changed while it was read, which is normal on a running system
+    if [ $rc -le 1 ]; then
+        mv -f "$tgz.part" "$tgz"
+        say "file backup done: $tgz, $(du -h "$tgz" | cut -f1)"
+        find "$DIR" -maxdepth 1 -type f -name 'backup_*.tgz' -mtime +2 -delete
+    else
+        say "file backup FAILED: $(tail -1 "$DIR/last-tar.log")"
+        [ -e "$tgz.part" ] && unlink "$tgz.part"
+        bad=1
+    fi
+fi
+exit $bad

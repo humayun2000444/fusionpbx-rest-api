@@ -4,8 +4,12 @@ $required_params = array();
 function do_action($body) {
     global $config;
 
-    // Get the profile (default to external)
+    // Get the profile (default to external). It goes into an ESL command and an
+    // fs_cli shell command: it has to be a SIP profile this switch has.
     $profile = isset($body->profile) ? $body->profile : "external";
+    if (!rest_sofia_profile_exists($profile)) {
+        return rest_invalid('profile', 'not a SIP profile on this switch');
+    }
 
     // Determine which command to run
     $command = "sofia profile " . $profile . " rescan reloadxml";
@@ -33,7 +37,7 @@ function do_action($body) {
     }
 
     // Fallback: Try using fs_cli directly
-    $output = @shell_exec("/usr/bin/fs_cli -x '" . $command . "' 2>&1");
+    $output = @rest_fs_cli($command);
 
     if ($output !== null && !empty($output)) {
         return array(
@@ -45,7 +49,7 @@ function do_action($body) {
     }
 
     // Another fallback: try standard fs_cli path
-    $output = @shell_exec("fs_cli -x '" . $command . "' 2>&1");
+    $output = @rest_fs_cli($command, 'fs_cli');
 
     if ($output !== null && !empty($output)) {
         return array(

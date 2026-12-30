@@ -71,6 +71,16 @@ function do_action($body) {
         $toll_allow = implode(',', $permissions);
     }
 
+    // toll_allow is written into the extension's directory entry, which the
+    // switch reads as XML: class names only (local,domestic,...).
+    if (!rest_is_toll_allow($toll_allow)) {
+        return array(
+            "success" => false,
+            "error" => "invalid toll_allow: letters, digits and _ . : , - only",
+            "code" => 400
+        );
+    }
+
     // Update extension
     $sql = "UPDATE v_extensions SET toll_allow = :toll_allow, update_date = NOW()
             WHERE extension_uuid = :extension_uuid AND domain_uuid = :domain_uuid";
@@ -95,7 +105,7 @@ function do_action($body) {
     if (is_dir($cache_dir)) {
         array_map('unlink', glob($cache_dir . '/*'));
     }
-    exec("fs_cli -x 'reloadxml' 2>/dev/null");
+    exec("fs_cli -x " . escapeshellarg("reloadxml") . " 2>/dev/null");
 
     // Get extension number and domain to flush registration
     $ext_sql = "SELECT e.extension, d.domain_name FROM v_extensions e JOIN v_domains d ON e.domain_uuid = d.domain_uuid WHERE e.extension_uuid = :extension_uuid";
@@ -103,7 +113,13 @@ function do_action($body) {
     if (!empty($ext_row)) {
         $ext = $ext_row['extension'];
         $domain = $ext_row['domain_name'];
-        exec("fs_cli -x 'sofia profile internal flush_inbound_reg " . $ext . "@" . $domain . " reboot' 2>/dev/null");
+        // Both come from the database, not from this request, but they were
+        // pasted into a shell command unquoted: an extension or domain stored
+        // with a quote or ; in it ran as a shell command here. Check them and
+        // pass the whole fs_cli command as one shell argument.
+        if (rest_is_extension($ext) && rest_is_domain_name($domain)) {
+            exec("fs_cli -x " . escapeshellarg("sofia profile internal flush_inbound_reg " . $ext . "@" . $domain . " reboot") . " 2>/dev/null");
+        }
     }
 
     // Parse the updated toll_allow for response

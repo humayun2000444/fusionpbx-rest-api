@@ -1,0 +1,6 @@
+CPS=52
+MOD=/tmp/call-leak-test/v/old/.libs/mod_sofia.so
+N=80
+SPS=12
+TH=4
+WAIT=5

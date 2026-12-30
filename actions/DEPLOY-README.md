@@ -75,6 +75,11 @@ Dialplan auto-generated at order 65 (before built-in *0 speed dial at 70).
 - `call-broadcast-report.php` - Campaign report API
 - `call-broadcast-clone.php` - Clone campaign (settings + phone numbers, no leads)
 - `call-broadcast-pause.php` - Pause/resume broadcast
+- `call-broadcast-scheduler.php` - The clock: schedules, results, retries, finished campaigns
+
+These share `lib/call_broadcast.php`; install it before the actions. Schedules and retries
+need the clock to be switched on once per server: `deploy/campaign-clock.sh`.
+Tests, which place no call and change nothing: `sudo -u postgres php tools/test_call_broadcast.php`
 
 ### Call Center
 - `call-center-queue-*.php` - Queue CRUD

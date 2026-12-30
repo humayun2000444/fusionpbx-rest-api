@@ -2,6 +2,13 @@
 $required_params = array("domain_uuid", "name", "extension", "destinations", "strategy");
 
 function do_action($body) {
+    // The extension is written into the dialplan's destination_number expression:
+    // an extension (no quotes, braces or $), regex-quoted there below - an
+    // "extension" such as 1.* would otherwise take every call (2026-12 incident).
+    if (!rest_is_extension($body->extension)) {
+        return rest_invalid("extension", "expected an extension number");
+    }
+
     $sql = "SELECT domain_name FROM v_domains WHERE domain_uuid = :domain_uuid";
     $parameters['domain_uuid'] = $body->domain_uuid;
     $database = new database;
@@ -30,6 +37,14 @@ function do_action($body) {
     }
 
     foreach($requested_destinations as $destination) {
+        // The ring group Lua dials each number as (part of) a bridge dial string, a
+        // non-numeric one as is: an extension/number, or a dial string without
+        // ${api()} calls, quotes, braces, commas or | that add variables or legs.
+        $number = isset($destination->number) ? $destination->number : null;
+        if (!empty($number) && !rest_is_extension($number)
+            && (rest_dialplan_data_error($number) !== null || strpbrk((string) $number, ",|[]{}<>'\"") !== false)) {
+            return rest_invalid("destinations", "each number must be an extension or a plain dial string");
+        }
         $ring_group_destinations[] = array(
             "ring_group_uuid" => $ring_group_uuid,
             "ring_group_destination_uuid" => uuid(),
@@ -70,8 +85,9 @@ function do_action($body) {
         "ring_group_destinations" => $ring_group_destinations
     );
 
-    $dialplan_xml = "<extension name=\"".$body->name."\" continue=\"\" uuid=\"".$dialplan_uuid."\">\n";
-    $dialplan_xml .= "\t<condition field=\"destination_number\" expression=\"^".$body->extension."$\">\n";
+    // Escaped for XML; the extension also regex-quoted, so it only matches itself.
+    $dialplan_xml = "<extension name=\"".rest_xml($body->name)."\" continue=\"\" uuid=\"".$dialplan_uuid."\">\n";
+    $dialplan_xml .= "\t<condition field=\"destination_number\" expression=\"^".rest_xml(preg_quote((string) $body->extension, '/'))."$\">\n";
     $dialplan_xml .= "\t\t<action application=\"ring_ready\" data=\"\" />\n";
     $dialplan_xml .= "\t\t<action application=\"set\" data=\"ring_group_uuid=".$ring_group_uuid."\" />\n";
     $dialplan_xml .= "\t\t<action application=\"lua\" data=\"app.lua ring_groups\" />\n";
@@ -92,20 +108,34 @@ function do_action($body) {
         "app_uuid" => "1d61fb65-1eec-bc73-a6ee-a6203b4fe6f2" // ring group app
     );
 
-    $_SESSION["permissions"]["ring_group_add"] = true;
-    $_SESSION["permissions"]["ring_group_destination_add"] = true;
-    $_SESSION["permissions"]["dialplan_add"] = true;
+    // save() gates on these permissions and there is no logged-in user over REST.
+    // Grant on the permissions singleton (see user-create.php for why not $_SESSION).
+    $granted = array('ring_group_add', 'ring_group_destination_add', 'dialplan_add');
+    $permission = permissions::new();
+    foreach ($granted as $p) {
+        $permission->add($p, 'temp');
+    }
 
     $database = new database;
     $database->app_name = 'rest_api';
     $database->app_uuid = '2bfe71d9-e112-4b8b-bcff-75aeb0e06302';
-    if(!$database->save($array)) {
-        return array("error" => "error adding ring group");
+    $database->save($array);
+    $save_message = $database->message;
+    unset($array);
+
+    foreach ($granted as $p) {
+        $permission->delete($p, 'temp');
     }
 
+    // save()'s return value cannot tell a refusal apart; check the row landed.
     $sql = "SELECT * FROM v_ring_groups WHERE ring_group_uuid = :ring_group_uuid";
     $parameters['ring_group_uuid'] = $ring_group_uuid;
     $database = new database;
     $ring_group = $database->select($sql, $parameters, 'row');
+    if (empty($ring_group)) {
+        $reason = isset($save_message['message']) ? $save_message['message'] : 'unknown database error';
+        error_log("RINGGROUP_CREATE_ERROR: " . $body->extension . ": " . $reason);
+        return array("error" => "error adding ring group: " . $reason);
+    }
     return $ring_group;
 }

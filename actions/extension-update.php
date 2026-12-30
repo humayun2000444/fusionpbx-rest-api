@@ -1,4 +1,6 @@
 <?php
+require_once dirname(__DIR__) . '/lib/sip_password_policy.php';
+
 $required_params = array("extensionUuid");
 
 function do_action($body) {
@@ -28,6 +30,27 @@ function do_action($body) {
             "success" => false,
             "error" => "Extension not found"
         );
+    }
+
+    // SIP password policy (lib/sip_password_policy.php). Only a CHANGED password
+    // is checked: the portal may send the current password back along with an
+    // edit of other fields, and an older weak password must not block those
+    // edits. An empty password now means "no change" (it used to blank it).
+    if (property_exists($body, 'password')) {
+        if ($body->password === null || $body->password === '') {
+            unset($body->password);
+        } elseif ($body->password !== $extension['password']) {
+            $pw_problem = sip_password_problem(
+                $body->password,
+                isset($body->extension) ? $body->extension : $extension['extension']
+            );
+            if ($pw_problem !== null) {
+                return array(
+                    "success" => false,
+                    "error" => $pw_problem
+                );
+            }
+        }
     }
 
     // Build update query dynamically
@@ -171,8 +194,11 @@ function do_action($body) {
 
         $db_column = isset($field_mappings[$key]) ? $field_mappings[$key] : null;
         if ($db_column && $value !== null) {
+            // Keyed by column: callers send both spellings of a field
+            // (outboundCallerIdNumber AND outbound_caller_id_number), and two
+            // assignments to one column fail the whole UPDATE.
             $param_name = str_replace('.', '_', $db_column);
-            $updates[] = $db_column . " = :" . $param_name;
+            $updates[$db_column] = $db_column . " = :" . $param_name;
             $parameters[$param_name] = $value;
         }
     }
@@ -190,7 +216,15 @@ function do_action($body) {
     // Execute update
     $sql = "UPDATE v_extensions SET " . implode(", ", $updates) . " WHERE extension_uuid = :extension_uuid";
     try {
-        $database->execute($sql, $parameters);
+        // FusionPBX's database class swallows the SQL error and returns false;
+        // without this check a refused UPDATE was reported as a success.
+        if ($database->execute($sql, $parameters) === false) {
+            $why = isset($database->message['message']) ? $database->message['message'] : 'the database refused the change';
+            return array(
+                "success" => false,
+                "error" => "Failed to update extension: " . (is_string($why) ? $why : json_encode($why))
+            );
+        }
     } catch (Exception $e) {
         return array(
             "success" => false,

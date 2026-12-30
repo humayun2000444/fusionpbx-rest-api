@@ -88,6 +88,59 @@ if (!function_exists('time_condition_normalize_action')) {
 	}
 }
 
+if (!function_exists('time_condition_action_error')) {
+	/**
+	 * Why a normalized (type, data) pair may not be stored, or null when it
+	 * may. The action runs on every call that matches: no system apps, inline
+	 * lua, ${api()} calls or exec variables (2026-12 incident). Needs
+	 * lib/input_validation.php, which rest.php loads before any action.
+	 */
+	function time_condition_action_error($type, $data) {
+		return rest_dialplan_app_error($type, $data);
+	}
+}
+
+if (!function_exists('time_condition_input_error')) {
+	/**
+	 * The 400 reply for the first condition that may not be stored, or null
+	 * when all may - checked before anything is written, so a bad entry leaves
+	 * no half-made time condition. timeType/timeValue become an attribute of a
+	 * dialplan condition (minute-of-day="540-1020", date-time="2026-12-03
+	 * 09:00~2026-12-04 17:00"), dayOfWeek a wday one; each action is checked
+	 * as time_condition_normalize_action() will store it. Rows are skipped
+	 * exactly where the create / update loops skip writing them.
+	 */
+	function time_condition_input_error($database, $conditions, $domain_uuid, $domain_name) {
+		foreach ($conditions as $index => $cond) {
+			$cond = (object) $cond;
+			$is_default = (isset($cond->isAntiAction) && $cond->isAntiAction);
+			if (!$is_default && isset($cond->dayOfWeek) && $cond->dayOfWeek !== ''
+				&& preg_match('/\A[A-Za-z0-9:,~ .\/-]{1,128}\z/', (string) rest_str($cond->dayOfWeek)) !== 1) {
+				return rest_invalid("conditions[" . $index . "].dayOfWeek");
+			}
+			if (!$is_default && isset($cond->timeType) && $cond->timeType !== '' && isset($cond->timeValue) && $cond->timeValue !== '') {
+				if (preg_match('/\A[a-z][a-z-]{0,31}\z/', (string) rest_str($cond->timeType)) !== 1) {
+					return rest_invalid("conditions[" . $index . "].timeType");
+				}
+				if (preg_match('/\A[A-Za-z0-9:,~ .\/-]{1,128}\z/', (string) rest_str($cond->timeValue)) !== 1) {
+					return rest_invalid("conditions[" . $index . "].timeValue");
+				}
+			}
+			list($action_type, $action_data) = time_condition_normalize_action(
+				$database,
+				isset($cond->action) ? $cond->action : 'transfer',
+				isset($cond->actionData) ? $cond->actionData : '',
+				$domain_uuid, $domain_name
+			);
+			$why = time_condition_action_error($action_type, $action_data);
+			if ($why !== null) {
+				return rest_invalid("conditions[" . $index . "].action", $why);
+			}
+		}
+		return null;
+	}
+}
+
 if (!function_exists('time_condition_rebuild_xml')) {
 	/**
 	 * Regenerate v_dialplans.dialplan_xml from the detail rows and drop the

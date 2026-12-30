@@ -1,0 +1,6 @@
+CPS=30
+KINDS=35
+MOD=/tmp/call-leak-test/v/new/.libs/mod_sofia.so
+N=900
+TH=4
+WAIT=8
