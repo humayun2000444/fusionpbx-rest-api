@@ -31,5 +31,5 @@ The script gives Janus `33000-39999`.
 - The firewall needs no change: Janus and FreeSWITCH are on the same machine.
 - Log and backups: `/var/backups/webphone-ports/`.
 
-Tested with Janus 0.12.0 in a closed network: a web phone call that goes on, one that
+Tested with Janus 0.12.0 in a closed network: a call from and to a web phone that goes on, one that
 ends, a call of a desk phone, no start with the new range, undo, plan.

@@ -23,12 +23,13 @@ print(g('start','16384')+'-'+g('end','32768'))
 P
 }
 overlap() { [ "${1%-*}" -le "${2#*-}" ] && [ "${2%-*}" -le "${1#*-}" ]; }
-# a web phone call is a FreeSWITCH channel whose phone sits on this machine itself
+# a web phone sits, for FreeSWITCH, on this machine itself: calls from it have its address in ip_addr, calls to it in the name of the channel (user@address:port)
 webcalls() { fs 'show channels as delim |' | python3 -I -c "
-import sys,subprocess
+import sys,subprocess,re
 own={'127.0.0.1'}|{l.split()[3].split('/')[0] for l in subprocess.run(['ip','-o','-4','addr'],capture_output=True,text=True).stdout.splitlines()}
 r=[l.rstrip('\n').split('|') for l in sys.stdin]; h=next((x for x in r if 'uuid' in x and 'ip_addr' in x),None)
-print('?' if h is None and not any('0 total' in ''.join(x) for x in r) else 0 if h is None else sum(1 for x in r if len(x)==len(h) and x!=h and x[h.index('ip_addr')] in own))"; }
+web=lambda x:x[h.index('ip_addr')] in own or re.search('@(%s):[0-9]+'%'|'.join(map(re.escape,own)),x[h.index('name')])
+print('?' if h is None and not any('0 total' in ''.join(x) for x in r) else 0 if h is None else sum(1 for x in r if len(x)>=len(h) and x!=h and web(x)))"; }
 held() { ss -Hunlp | awk -v a="${1%-*}" -v b="${1#*-}" '/"janus"/{n=split($4,p,":"); if(p[n]>=a && p[n]<=b) print p[n]}' | sort -n | tr '\n' ' '; }
 look() { S=$(switch_range); echo "FreeSWITCH sound ports: $S"; for f in $FILES; do echo "$f: $(range $f)$(overlap "$(range $f)" "$S" && echo '  <-- same ports as FreeSWITCH')"; done; echo "ports Janus holds inside the range of FreeSWITCH: $(held "$S")"; echo "web phone calls now: $(webcalls)"; }
 wait_free() { local e=$(( $(date +%s) + WAIT )) n=0 c; while :; do c=$(webcalls); if [ "$c" = 0 ]; then n=$((n+1)); [ $n -ge 2 ] && return 0; sleep 2; else n=0; [ "$(date +%s)" -lt $e ] || return 1; sleep 10; fi; done; }
