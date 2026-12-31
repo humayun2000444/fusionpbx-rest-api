@@ -5,7 +5,7 @@ of a call in that domain (the number that was dialled, then what an IVR option, 
 first asks RouteSphere: "who does this?"
 
 - **RouteSphere says "FusionPBX does it":** the call runs on through the domain's other rows. Nothing in the call was changed.
-- **RouteSphere takes the call:** it sends the leg where it wants to have it.
+- **RouteSphere does it itself:** it gives the leg its own list of steps. It does so only for what the row allows, see "Features".
 - **No answer:** after 2 seconds the call runs on by itself.
 - **RouteSphere is not there:** the row does not ask at all, so nobody waits.
 
@@ -15,14 +15,20 @@ first asks RouteSphere: "who does this?"
 
     <condition field="${expr(below(${strepoch()}-${hash(select/routesphere/alive)},15))}" expression="^1$"/>
     <condition field="destination_number" expression="^[0-9*#+]{1,40}$">
+        <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::start" inline="true"/>
         <action application="set" data="rs_ask=${create_uuid()}"/>
-        <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::call"/>
+        <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::call,RouteSphere-Does=outside"/>
         <action application="sleep" data="2000"/>
         <action application="unset" data="rs_ask"/>
     </condition>
 
 - **The first condition is the heartbeat.** RouteSphere writes FreeSWITCH's own time into `hash routesphere/alive` every 5 seconds.
   Older than 15 seconds, or not there: the row does not match.
+- **Two events.** FreeSWITCH first goes through all rows and collects what is to run; steps with `inline="true"` run while it does so.
+  Then it runs the list. The first event is such an inline step: it shows the call as the rows after this one find it. The second
+  comes when the list runs, and it is the question. From the first, RouteSphere works out what the other rows put on the list; with
+  the second it checks that it found the same as FreeSWITCH.
+- **`RouteSphere-Does`** names the features that RouteSphere may do itself in this domain. Without a feature it is not there.
 - **`rs_ask` is the mark of this one wait.** RouteSphere ends the wait with a `uuid_break` that works only while the leg still has
   this mark, so an answer that comes too late cannot cut what the call does next:
 
@@ -42,10 +48,20 @@ Run it as root on the FusionPBX server, from any folder:
     php dialplan.php plan  <domain>     # what "on" would write; changes nothing
     php dialplan.php on    <domain>     # make the row if needed, and switch it on
     php dialplan.php off   <domain>     # FusionPBX runs the domain's calls alone again
+    php dialplan.php does  <domain> outside   # what RouteSphere may do itself; without a feature: nothing
     php dialplan.php remove <domain>    # take the row out
 
-`on` and `off` count for the next step of every call, without a restart. Calls that are up are not touched. The row is an ordinary
-dialplan of the domain, so it can also be switched in Dialplan Manager.
+`on`, `off` and `does` count for the next step of every call, without a restart. Calls that are up are not touched. The row is an
+ordinary dialplan of the domain, so it can also be switched in Dialplan Manager. A new row allows nothing: RouteSphere only writes into
+its log what takes each call, and whether it could do it itself. `on` keeps the features that the row has, and it renews a row that an
+older version of this job wrote.
+
+## Features
+
+- **`outside`:** a phone calls an outside number, and the domain's route sends the call through a gateway to RouteSphere. Without the
+  feature that makes a second call in the same FreeSWITCH. With it the phone's own leg goes to RouteSphere: it runs the same steps of the
+  domain's rows, except the gateway. Everything else stays with FusionPBX, also an outside number that takes another way (another
+  gateway, a script, a step that RouteSphere does not know). RouteSphere's log says why.
 
 `sync-rest-api.sh` does not deploy the folders under `jobs/`. Copy this folder to the server and run it there.
 

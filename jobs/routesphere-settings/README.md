@@ -2,7 +2,7 @@
 
 One FreeSWITCH serves both FusionPBX and RouteSphere, and RouteSphere has to know what a dialled number is: an extension, a ring
 group, an IVR, an outside number. That stands in FusionPBX's database. This job makes a login there for config-manager, which
-reads the settings and gives them to RouteSphere.
+reads the settings and gives them to RouteSphere. A gateway's address and settings are among them, its login name and password are not.
 
 ## Use
 
