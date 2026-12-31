@@ -14,7 +14,7 @@ first asks RouteSphere: "who does this?"
 `RouteSphere-first`, order 11, right after `user_exists` (10) and before all other steps:
 
     <condition field="${expr(below(${strepoch()}-${hash(select/routesphere/alive)},15))}" expression="^1$"/>
-    <condition field="destination_number" expression="^([0-9*#+]{1,40})$">
+    <condition field="destination_number" expression="^[0-9*#+]{1,40}$">
         <action application="set" data="rs_ask=${create_uuid()}"/>
         <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::call"/>
         <action application="sleep" data="2000"/>
@@ -31,6 +31,7 @@ first asks RouteSphere: "who does this?"
 - The wait is `sleep`: the phone hears nothing of it, and the call is not answered by it.
 - FreeSWITCH clears an old break when an application starts. A word that arrives between `event` and `sleep` is therefore lost.
   RouteSphere says it a second time after 0.1 seconds.
+- The number pattern has no brackets on purpose. With them FreeSWITCH would set the variable `DP_MATCH` on the call.
 - Names that are no number (`dx`, `cf`, `is_transfer` and so on) do not match. They stay with FusionPBX.
 
 ## Use

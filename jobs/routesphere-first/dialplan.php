@@ -46,7 +46,7 @@ const RSF_WAIT_MS = 2000;
 function rsf_details() {
     return array(
         array('condition', '${expr(below(${strepoch()}-${hash(select/' . RSF_HEARTBEAT . ')},' . RSF_HEARTBEAT_SECONDS . '))}', '^1$', 10),
-        array('condition', 'destination_number', '^([0-9*#+]{1,40})$', 20),
+        array('condition', 'destination_number', '^[0-9*#+]{1,40}$', 20),     // no brackets: they would set DP_MATCH on the call
         array('action', 'set', 'rs_ask=${create_uuid()}', 30),
         array('action', 'event', 'Event-Name=CUSTOM,Event-Subclass=routesphere::call', 40),
         array('action', 'sleep', (string) RSF_WAIT_MS, 50),
