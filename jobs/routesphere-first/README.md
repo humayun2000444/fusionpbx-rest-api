@@ -5,7 +5,8 @@ of a call in that domain (the number that was dialled, then what an IVR option, 
 first asks RouteSphere: "who does this?"
 
 - **RouteSphere says "FusionPBX does it":** the call runs on through the domain's other rows. Nothing in the call was changed.
-- **RouteSphere does it itself:** it gives the leg its own list of steps. It does so only for what the row allows, see "Features".
+- **RouteSphere does it itself:** it gives the leg its own list of steps. It does so only for what the row allows, see "Features" and
+  "When RouteSphere does it".
 - **No answer:** after 2 seconds the call runs on by itself.
 - **RouteSphere is not there:** the row does not ask at all, so nobody waits.
 
@@ -17,7 +18,7 @@ first asks RouteSphere: "who does this?"
     <condition field="destination_number" expression="^[0-9*#+]{1,40}$">
         <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::start" inline="true"/>
         <action application="set" data="rs_ask=${create_uuid()}"/>
-        <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::call,RouteSphere-Does=outside"/>
+        <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::call,RouteSphere-Does=outside extension"/>
         <action application="sleep" data="2000"/>
         <action application="unset" data="rs_ask"/>
     </condition>
@@ -48,7 +49,7 @@ Run it as root on the FusionPBX server, from any folder:
     php dialplan.php plan  <domain>     # what "on" would write; changes nothing
     php dialplan.php on    <domain>     # make the row if needed, and switch it on
     php dialplan.php off   <domain>     # FusionPBX runs the domain's calls alone again
-    php dialplan.php does  <domain> outside   # what RouteSphere may do itself; without a feature: nothing
+    php dialplan.php does  <domain> outside extension   # what RouteSphere may do itself; without a feature: nothing
     php dialplan.php remove <domain>    # take the row out
 
 `on`, `off` and `does` count for the next step of every call, without a restart. Calls that are up are not touched. The row is an
@@ -62,6 +63,38 @@ older version of this job wrote.
   feature that makes a second call in the same FreeSWITCH. With it the phone's own leg goes to RouteSphere: it runs the same steps of the
   domain's rows, except the gateway. Everything else stays with FusionPBX, also an outside number that takes another way (another
   gateway, a script, a step that RouteSphere does not know). RouteSphere's log says why.
+
+- **`extension`:** somebody calls an extension of the domain: a phone, a caller from outside, an IVR option, a transfer. That is the
+  forward because no phone is registered, the forward of all calls, follow me, or the ringing. RouteSphere gives the leg the steps that
+  the domain's rows have for this call, so every setting on FusionPBX's pages counts as before. What is new comes after the ringing, see
+  below. The scripts for follow me and the voicemail are FusionPBX's, as before. With FusionPBX stays a leg that FreeSWITCH made inside
+  itself (`loopback`, for example for a ring group's member that is an outside number).
+
+## When RouteSphere does it
+
+It answers with three commands, and all of them do nothing when the leg no longer waits with this mark:
+
+    expand uuid:<leg> uuid_setvar ${cond('${variable_rs_ask}' == '<mark>' ? <leg> : none)} park_timeout 3:NORMAL_TEMPORARY_FAILURE
+    expand uuid:<leg> uuid_park   ${cond('${variable_rs_ask}' == '<mark>' ? <leg> : none)}
+    sendmsg <leg>
+    call-command: xferext
+    application: unset rs_ask
+    application: <every other step>
+
+- The leg stands still for a moment (`uuid_park`), and then it gets its steps. If RouteSphere died just between the two, FreeSWITCH would
+  end the call after 3 seconds.
+- It is no transfer. FusionPBX makes a line of each transfer in the call's details, and one of them would be a missed call.
+
+**After the ringing** FusionPBX has a script, `failure_handler`, that looks for a forward on busy or without an answer. Before this script
+the leg asks RouteSphere a second question:
+
+    <action application="set" data="rs_ask=${create_uuid()}"/>
+    <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::rang"/>
+    <action application="sleep" data="${cond('${expr(below(${strepoch()}-${hash(select/routesphere/alive)},15))}' == '1' ? 2000 : 0)}"/>
+    <action application="unset" data="rs_ask"/>
+
+These steps come from RouteSphere, not from the row. RouteSphere forwards the call, or it lets the leg go on: then FusionPBX's script and the
+voicemail run. They also run when RouteSphere is gone by then, without a wait.
 
 `sync-rest-api.sh` does not deploy the folders under `jobs/`. Copy this folder to the server and run it there.
 

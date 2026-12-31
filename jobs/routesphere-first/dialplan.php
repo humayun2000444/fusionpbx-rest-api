@@ -7,10 +7,11 @@
  *   php dialplan.php plan <domain>             what "on" would do; changes nothing
  *   php dialplan.php on <domain>               make the row if it is missing, and switch it on
  *   php dialplan.php off <domain>              switch it off; calls run through FusionPBX alone again, at once
- *   php dialplan.php does <domain> [feature]   what RouteSphere may do itself in this domain; without a feature: nothing
+ *   php dialplan.php does <domain> [feature ...]   what RouteSphere may do itself in this domain; without a feature: nothing
  *   php dialplan.php remove <domain>           take it out
  *
- * The features: outside (a phone calls an outside number).
+ * The features: outside (a phone calls an outside number), extension (somebody calls an extension: its forwards, follow me, the
+ * ringing, and what comes after it).
  *
  * Written the way FusionPBX stores a dialplan: one v_dialplans row whose dialplan_xml FreeSWITCH runs, and the
  * v_dialplan_details rows from which the GUI builds that same XML, so saving it in Dialplan Manager changes nothing.
@@ -45,7 +46,7 @@ const RSF_HEARTBEAT = 'routesphere/alive';
 const RSF_HEARTBEAT_SECONDS = 15;
 const RSF_WAIT_MS = 2000;
 /** What RouteSphere can do itself. The row's question carries the ones that it may do in this domain. */
-const RSF_FEATURES = array('outside');
+const RSF_FEATURES = array('outside', 'extension');
 
 /**
  * The detail rows, in the GUI's terms: tag, type (field / application), data (expression / data), order, inline.
@@ -203,7 +204,7 @@ if ($command === 'show') {
 
 $does = $command === 'does' ? array_slice($argv, 3) : array();
 if (!in_array($command, array('plan', 'on', 'off', 'does', 'remove'), true) || !isset($argv[2]) || array_diff($does, RSF_FEATURES)) {
-    fwrite(STDERR, "usage: php " . basename(__FILE__) . " show | plan <domain> | on <domain> | off <domain> | does <domain> [" . implode('|', RSF_FEATURES)
+    fwrite(STDERR, "usage: php " . basename(__FILE__) . " show | plan <domain> | on <domain> | off <domain> | does <domain> [" . implode('] [', RSF_FEATURES)
         . "] | remove <domain>\n");
     exit(2);
 }
