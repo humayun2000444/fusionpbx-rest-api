@@ -4,6 +4,8 @@
  * Lists all active calls/channels on the FreeSWITCH server
  */
 
+require_once dirname(__DIR__) . '/lib/carrier_legs.php';
+
 $required_params = array();
 
 function do_action($body) {
@@ -118,7 +120,7 @@ function do_action($body) {
                     'ip_addr' => $channel['ip_addr'] ?? null,
                     'dest' => $channel['dest'] ?? null,
                     'application' => $channel['application'] ?? null,
-                    'application_data' => $channel['application_data'] ?? null,
+                    'application_data' => dialled_without_address($channel['application_data'] ?? null),
                     'dialplan' => $channel['dialplan'] ?? null,
                     'context' => $channel['context'] ?? null,
                     'read_codec' => $channel['read_codec'] ?? null,

@@ -4,6 +4,8 @@
  * Gets detailed information about a specific active call by UUID
  */
 
+require_once dirname(__DIR__) . '/lib/carrier_legs.php';
+
 $required_params = array('call_uuid');
 
 function do_action($body) {
@@ -98,7 +100,7 @@ function do_action($body) {
                 'sip_from_user' => $call_data['variable_sip_from_user'] ?? $call_data['sip_from_user'] ?? null,
                 'sip_from_host' => $call_data['variable_sip_from_host'] ?? $call_data['sip_from_host'] ?? null,
                 'sip_to_user' => $call_data['variable_sip_to_user'] ?? $call_data['sip_to_user'] ?? null,
-                'sip_to_host' => $call_data['variable_sip_to_host'] ?? $call_data['sip_to_host'] ?? null,
+                'sip_to_host' => is_leg_to_carrier($call_data) ? null : ($call_data['variable_sip_to_host'] ?? $call_data['sip_to_host'] ?? null),
                 'sip_call_id' => $call_data['variable_sip_call_id'] ?? $call_data['sip_call_id'] ?? null,
                 'sip_user_agent' => $call_data['variable_sip_user_agent'] ?? $call_data['sip_user_agent'] ?? null
             ],
@@ -108,7 +110,7 @@ function do_action($body) {
             ],
             'application' => [
                 'current_application' => $call_data['variable_current_application'] ?? null,
-                'current_application_data' => $call_data['variable_current_application_data'] ?? null
+                'current_application_data' => dialled_without_address($call_data['variable_current_application_data'] ?? null)
             ],
             'domain_info' => [
                 'domain_uuid' => $call_data['variable_domain_uuid'] ?? null,
