@@ -83,7 +83,7 @@ Run it as root on the FusionPBX server, from any folder:
     php dialplan.php plan  <domain>     # what "on" would write; changes nothing
     php dialplan.php on    <domain>     # make the row if needed, and switch it on
     php dialplan.php off   <domain>     # FusionPBX runs the domain's calls alone again
-    php dialplan.php does  <domain> outside extension incoming time ivr group codes   # what RouteSphere may do itself; without a feature: nothing
+    php dialplan.php does  <domain> outside extension incoming time ivr group codes queue   # what RouteSphere may do itself; without a feature: nothing
     php dialplan.php remove <domain>    # take the row out
 
 For the incoming numbers, write `public` in the place of the domain (`on`, `off`, `plan`, `remove`).
@@ -135,11 +135,18 @@ older version of this job wrote.
     is free, and RouteSphere reads that off the call
   - settings of the phone: `*72` to `*74` (forward), `*77` to `*79` (do not disturb), `*21` (follow me)
   - `*67<number>`, `*69`, `*0<code>`, `*411`, `*925`, the clock `*9170` to `*9172`, echo `*9195` and `*9196`, hold music `*9664`
+  - the agents of a queue: `*22`, `*23`, `*24`
+  - our own speed dial, `*<one to three digits>` (jobs/speed-dial). Its row stands before all others. When nobody has set that code, the next row
+    with the same code counts
 
   With FusionPBX stay the codes whose row holds a PIN (`*8<extension>`, `*33<extension>`, `*732`, `*75`), because the PIN does not leave
-  FusionPBX's database, the agents' codes `*22` to `*24`, the test tones `*9197` and `*9198`, and the redial `*870`: the row of `*8<extension>` counts
-  for it too. Our own speed dial (`*<one to three digits>`, actions/speed-dial-dialplan.php) also stays there for now. In a domain that has it,
-  its row takes every code of up to three digits first.
+  FusionPBX's database, the test tones `*9197` and `*9198`, and the redial `*870`: the row of `*8<extension>` counts for it too.
+
+- **`queue`:** the call comes to a queue of the call center. RouteSphere gives the leg the steps that the queue's row has: the greeting, the
+  name with its prefix, the queue, and what comes when nobody took the call. FreeSWITCH's own engine (`mod_callcenter`) runs the queue as before: the
+  music, the order of the agents, their status and the recording. RouteSphere knows from this step on that the caller waits. Whoever waits holds
+  no channel of the customer's limit until somebody talks with them, and a call for a queue comes in even when all channels are taken. Without this
+  word every caller in a queue counts.
 
 ## When RouteSphere does it
 
