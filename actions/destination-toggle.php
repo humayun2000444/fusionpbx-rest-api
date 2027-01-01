@@ -72,6 +72,12 @@ function do_action($body) {
             if (class_exists('cache') && !empty($context)) {
                 $cache = new cache;
                 $cache->delete("dialplan:" . $context);
+                // With destinations > dialplan_mode "single" FusionPBX keeps a text for each
+                // number, which the line above does not clear: the number would go on as before.
+                if (rest_is_context($context) && rest_is_extension($destination['destination_number'])) {
+                    $cache->delete("dialplan:" . $context . ":" . $destination['destination_number']);
+                    $cache->delete("dialplan:" . $context . ":+" . $destination['destination_number']);
+                }
             }
             event_socket::api('reloadxml');
             $reload_success = true;

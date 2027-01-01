@@ -137,5 +137,13 @@ function do_action($body) {
         error_log("RINGGROUP_CREATE_ERROR: " . $body->extension . ": " . $reason);
         return array("error" => "error adding ring group: " . $reason);
     }
+
+    // FreeSWITCH gets FusionPBX's cached text of the domain's dialplan, which never expires: until
+    // it is cleared, the new number does not work. The GUI clears it too
+    // (app/ring_groups/ring_group_edit.php).
+    if (class_exists('cache')) {
+        $cache = new cache;
+        $cache->delete("dialplan:" . $domain_name);
+    }
     return $ring_group;
 }

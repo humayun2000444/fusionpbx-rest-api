@@ -36,6 +36,14 @@ function do_action($body) {
         // Delete dialplan
         $sql_delete_dialplan = "DELETE FROM v_dialplans WHERE dialplan_uuid = :dialplan_uuid";
         $database->execute($sql_delete_dialplan, array("dialplan_uuid" => $dialplan_uuid));
+
+        // FreeSWITCH gets FusionPBX's cached text of the domain's dialplan, which never expires:
+        // until it is cleared, the number of the deleted queue still takes calls. The GUI clears
+        // it too (app/call_centers/resources/classes/call_center.php).
+        if (class_exists('cache')) {
+            $cache = new cache;
+            $cache->delete("dialplan:" . $domain_name);
+        }
     }
 
     // Delete queue
