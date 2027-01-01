@@ -257,7 +257,7 @@ if (!empty($row_dd['default_setting_value'])) { $display_days = (int) $row_dd['d
  *
  * No MySQL involved. An earlier version opened a PDO connection to RTC's
  * database, which needed a grant the PBX host does not have and would not get
- * without someone issuing one. /partner/get-partners is already public and
+ * without someone issuing one. /partner/get-partners takes the service key and
  * returns exactly what is needed, so the job asks RTC rather than reaching past
  * it into its database.
  *
@@ -326,7 +326,8 @@ function rtc_partner_emails($domains) {
     curl_setopt_array($ch, array(
         CURLOPT_POST => true,
         CURLOPT_POSTFIELDS => '{}',
-        CURLOPT_HTTPHEADER => array('Content-Type: application/json'),
+        CURLOPT_HTTPHEADER => array('Content-Type: application/json',
+                                    'system-access-key: ' . SERVICE_KEY),
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_SSL_VERIFYPEER => false,
         CURLOPT_TIMEOUT => 30,
