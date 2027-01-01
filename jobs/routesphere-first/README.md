@@ -83,7 +83,7 @@ Run it as root on the FusionPBX server, from any folder:
     php dialplan.php plan  <domain>     # what "on" would write; changes nothing
     php dialplan.php on    <domain>     # make the row if needed, and switch it on
     php dialplan.php off   <domain>     # FusionPBX runs the domain's calls alone again
-    php dialplan.php does  <domain> outside extension incoming time ivr group   # what RouteSphere may do itself; without a feature: nothing
+    php dialplan.php does  <domain> outside extension incoming time ivr group codes   # what RouteSphere may do itself; without a feature: nothing
     php dialplan.php remove <domain>    # take the row out
 
 For the incoming numbers, write `public` in the place of the domain (`on`, `off`, `plan`, `remove`).
@@ -125,6 +125,21 @@ older version of this job wrote.
   screening, follow me or forwards of the group, a prefix, a distinctive ring, a mail about a missed call, a value in an unusual form) is
   rung by the script as before, as one of the leg's steps. RouteSphere's log says why. This needs the column `ring_group_missed_call_app`
   in the login's rights (jobs/routesphere-settings); without it every group is left to the script.
+
+- **`codes`:** a phone dials one of FusionPBX's codes, or a menu, a forward or a transfer leads there. RouteSphere gives the leg the steps that
+  the code's row has. FusionPBX's scripts do the work as before, as one of these steps: they play the messages, find the call that is picked
+  up, and store a forward. These codes are meant:
+  - voicemail: `*97`, `*98`, `*99<extension>`, `*4000`, and an extension that calls itself
+  - pick up a call: `*8`, `**<extension>`, `*97<extension>`
+  - park a call and take it back: `*5900` to `*5999`. When a phone sends a call to a parking place, FreeSWITCH has already looked whether the place
+    is free, and RouteSphere reads that off the call
+  - settings of the phone: `*72` to `*74` (forward), `*77` to `*79` (do not disturb), `*21` (follow me)
+  - `*67<number>`, `*69`, `*0<code>`, `*411`, `*925`, the clock `*9170` to `*9172`, echo `*9195` and `*9196`, hold music `*9664`
+
+  With FusionPBX stay the codes whose row holds a PIN (`*8<extension>`, `*33<extension>`, `*732`, `*75`), because the PIN does not leave
+  FusionPBX's database, the agents' codes `*22` to `*24`, the test tones `*9197` and `*9198`, and the redial `*870`: the row of `*8<extension>` counts
+  for it too. Our own speed dial (`*<one to three digits>`, actions/speed-dial-dialplan.php) also stays there for now. In a domain that has it,
+  its row takes every code of up to three digits first.
 
 ## When RouteSphere does it
 
