@@ -16,11 +16,9 @@ numbers".
 
 `RouteSphere-first`, order 11, right after `user_exists` (10) and before all other steps. A domain can have one more of them, see "Before all other rows".
 
-    <condition field="${expr(equal(0${rs_left},${profile_created_time}))}" expression="^0$">
-        <anti-action application="execute_extension" data="eval inline"/>
-    </condition>
     <condition field="${expr(below(${strepoch()}-${hash(select/routesphere/alive)},15))}" expression="^1$"/>
     <condition field="${rs_silent}" expression="^0?$"/>
+    <condition field="${expr(equal(0${rs_left},${profile_created_time}))}" expression="^0$"/>
     <condition field="destination_number" expression="^[0-9*#+]{1,40}$">
         <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::start" inline="true"/>
         <action application="multiset" data="^^~rs_ask=${create_uuid()}~rs_since=${strmicroepoch()}~rs_then=eval"/>
@@ -31,9 +29,9 @@ numbers".
         <action application="multiset" data="^^~rs_then=~rs_silent=${expr(above(${strmicroepoch()}-${rs_since},1900000))}"/>
     </condition>
 
-- **The first condition only counts when the domain has the other row too,** see there. Otherwise it always holds.
-- **The second condition is the heartbeat.** RouteSphere writes FreeSWITCH's own time into `hash routesphere/alive` every 5 seconds.
+- **The first condition is the heartbeat.** RouteSphere writes FreeSWITCH's own time into `hash routesphere/alive` every 5 seconds.
   Older than 15 seconds, or not there: the row does not match.
+- **The third condition only counts when the domain has the other row too,** see there. Otherwise it always holds.
 - **Two events.** FreeSWITCH first goes through all rows and collects what is to run; steps with `inline="true"` run while it does so.
   Then it runs the list. The first event is such an inline step: it shows the call as the rows after this one find it. The second
   comes when the list runs, and it is the question. From the first, RouteSphere works out what the other rows put on the list; with
@@ -64,48 +62,47 @@ numbers".
     php dialplan.php does <domain> first outside extension incoming time ivr group codes queue conference
 
 FreeSWITCH spends most of the time of a step on going through the rows. It asks for a setting of the dialled phone about 20 times there, and each time it runs a script and
-reads a file. RouteSphere has all these settings in its memory. So with this word the domain gets a second row, at order 5, before all others, and FreeSWITCH
-stops at it (`continue="false"`). RouteSphere goes through the rows itself and gives the leg the complete list, with the values filled in.
+reads a file. RouteSphere has all these settings in its memory. So with this word the domain gets a second row, at order 5, before all others, and that one asks while FreeSWITCH
+goes through the rows. When RouteSphere does the step, FreeSWITCH looks at no other row: RouteSphere has gone through them itself, and gives the leg the complete list with the
+values filled in. When it leaves the step to FusionPBX, FreeSWITCH goes on to the next row, as if this one was not there.
 
     <condition field="${expr(below(${strepoch()}-${hash(select/routesphere/alive)},15))}" expression="^1$"/>
     <condition field="${rs_silent}" expression="^0?$"/>
-    <condition field="${bypass_media}${bypass_media_after_bridge}${exec_after_bridge_app}" expression="^$"/>
-    <condition field="${expr(equal(0${rs_left},${profile_created_time}))}" expression="^0$"/>
     <condition field="${direction}${original_destination_number}" expression="^inbound$"/>
     <condition field="destination_number" expression="^[0-9*#+]{1,40}$">
-        <action application="multiset" data="^^~rs_ask=${create_uuid()}~rs_since=${strmicroepoch()}~rs_then=eval"/>
-        <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::call,RouteSphere-Does=first outside extension"/>
-        <action application="sleep" data="2000"/>
-        <action application="unset" data="rs_ask"/>
+        <action application="multiset" data="^^~rs_ask=${create_uuid()}~rs_then=~rs_left=${profile_created_time}" inline="true"/>
+        <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::call,RouteSphere-Does=first outside extension" inline="true"/>
+        <action application="lua" data="~local api, leg = freeswitch.API(), session; ... " inline="true"/>
+    </condition>
+    <condition field="${rs_then}" expression="^park$|^lua:">
         <action application="execute_extension" data="${rs_then} inline"/>
-        <action application="multiset" data="^^~rs_then=~rs_silent=${expr(above(${strmicroepoch()}-${rs_since},1900000))}~rs_left=${profile_created_time}"/>
+        <action application="multiset" data="^^~rs_ask=~rs_then=~rs_silent=1"/>
         <action application="execute_extension" data="${destination_number} XML ${context}"/>
     </condition>
 
-- **FusionPBX's way is still there.** When RouteSphere leaves the step to FusionPBX, or does not answer, the last step sends the call through all rows, as without this row.
-- **`rs_left` keeps the call from asking twice.** It holds the time at which this step of the call began. In the second search both rows find the same time and do not
-  match. A transfer begins a new step with a time of its own, and that one asks.
-- **In that second search the row at order 11 puts one step at the beginning: `execute_extension eval inline`.** FusionPBX's list runs inside the last step of our row then. For
-  such an inner list FreeSWITCH works with a copy of the caller's data, and what is changed in the copy is lost at the end. So when a colleague picked the call up with
-  `**<extension>`, the record of that phone named the wrong caller, and a `set_profile_var` in a route did nothing for the steps after it. When an inner list ends, FreeSWITCH takes the
-  copy away. This step is the smallest list there is, so from then on everything works with the call's own data, as without our rows.
+- **The wait is a line of Lua,** because the application `sleep` cannot run while FreeSWITCH goes through the rows. It looks every millisecond whether an answer has come. It also ends
+  when the caller hangs up, and after 2 seconds. Then it takes the mark `rs_ask` away, so a word that comes later does nothing. If there was no answer, it sets `rs_silent=1`.
+- **The answer is in `rs_then`.** `eval` means "FusionPBX does it": the last condition does not hold, and FreeSWITCH's search goes on. With any other word FreeSWITCH stops here
+  (`continue="false"`), and the leg waits in this way for its steps, see "When RouteSphere does it".
+- **The last two steps** only run when these steps never come, because RouteSphere was killed between its two commands. Then FusionPBX's rows take the call, and it asks no more.
+- **`rs_left` keeps the call from asking twice.** It holds the time at which this step of the call began. The row at order 11 finds the same time and does not match. A transfer begins a
+  new step with a time of its own, and that one asks.
 - **The row at order 11 stays, for the legs that this one leaves out.** FreeSWITCH changes the caller for the called party on a leg that it has called itself: the far
   end of an outside call that a phone transfers, or click to call. It does the same on a leg that was joined with another one later on (`uuid_bridge`, for example by an
   attended transfer). It does so once, after its search through the rows and before the first step that it found there. FusionPBX's rows look at these names during
   the search. So for such a leg the search has to come first, and the question after it. Otherwise a parked call, for example, would show the customer's own number
-  in the place of the other one's. These legs take the time that FusionPBX takes, all others save it. The last condition tells them apart: `direction` says who began
+  in the place of the other one's. These legs take the time that FusionPBX takes, all others save it. The third condition tells them apart: `direction` says who began
   the call, and `uuid_bridge` writes `original_destination_number`.
-- **A call whose sound goes past FreeSWITCH does not match either** (the setting "SIP Bypass Media" of the extension that calls). FreeSWITCH drops an inner list as soon as
-  such a call is connected, and then no forward on busy and no voicemail would come after the ringing. The row at order 11 asks for these calls.
-- **Three kinds of rows do not fit with `first`:** a row that sets `bypass_media`, a row that sets `exec_after_bridge_app`, and a row that connects the call and goes on with
-  something after the conversation (without `hangup_after_bridge=true`). `on` and `does` refuse the word then and name the rows, and `show` names them when one came later.
-  FusionPBX's own rows are not among them. On the two live systems there was none on 2027-01-02.
 - **When the heartbeat is old, the row does not match,** and FreeSWITCH goes on to the other rows at once.
 - **When RouteSphere is not sure what the rows come to, it leaves the step to FusionPBX:** a setting that it may not read, a function that it does not know, two rows
   with the same order number of which the order matters.
-- **No other row may stand before this one** (below order 5). It would run a second time when a step is left to FusionPBX. FusionPBX itself has none.
+- **No other row may stand before this one** (below order 5). It would run a second time when RouteSphere does the step. FusionPBX itself has none.
 - This row is for a domain. In `public` there is only the one at order 11: there the number's own row comes first.
 - `does` without `first` takes it out again. `on`, `off` and `remove` are for both rows.
+
+An earlier version sent the call through all rows a second time when a step was left to FusionPBX (`execute_extension <number> XML <context>`). That is not the same as FusionPBX alone.
+FreeSWITCH works with a copy of the caller's data for such an inner list, and drops the list when the sound of the call goes past FreeSWITCH. And when a colleague gives a call away
+while the other phone still rings, the caller gets only the rest of the outer list: without an answer the call was cut off, in the place of the voicemail.
 
 ## Incoming numbers: the row in `public`
 
@@ -209,37 +206,42 @@ It gives the leg its steps in one message:
 
     sendmsg <leg>
     call-command: xferext
-    application: multiset ^^~rs_ask=~<more values that are known>
+    application: multiset ^^~rs_then=~rs_ask=~<more values that are known>
     application: <every other step>
 
-Values that are fixed are set together, and never past a step that looks at one of them. It is no transfer. FusionPBX makes a line of each transfer in the call's details, and one of them would be a missed call.
+The first step puts an end to the question, so it shows that the leg has taken its steps. Values that are fixed are set together, and never past a step that looks at one of them. It is
+no transfer. FusionPBX makes a line of each transfer in the call's details, and one of them would be a missed call.
 
-A message that comes too late would cut what the call does by then. So RouteSphere first keeps the leg from going on by itself. The command for
-that does nothing when the leg no longer waits with this mark, and then no message is sent.
+A message that comes too late would cut what the call does by then. So RouteSphere first keeps the leg from going on by itself. The command for that does nothing when the leg no longer
+waits with this mark, and then no message is sent. How the leg waits for its steps depends on whether the caller hears something already (the call is answered, or has early sound):
 
-**A caller who hears something already** (the call is answered, or has early sound) can press keys, and a key ends the wait. So the leg gets a
-second wait behind the first one:
+- **A phone that only rings** has no keys to lose, and while it sleeps it looks for no messages. So it is parked for a moment. If RouteSphere dies just then, FreeSWITCH ends the call after
+  3 seconds (`park_timeout`).
+- **A caller who hears something already** can press keys. A parked leg would throw them away, and `sleep` would end with the first one. So such a leg gets a wait that looks for messages and
+  leaves the keys where they are: `lua:~session:sleep(3000)--<mark>`. Who knows the menus and types ahead reaches the same place as with FusionPBX alone. The mark behind it is a remark for
+  Lua. It shows to which question this wait belongs. If RouteSphere dies just then, the call goes on through FusionPBX's rows.
 
-    expand uuid:<leg> uuid_setvar ${cond('${variable_rs_ask} ${variable_rs_then}' == '<mark> eval' ? <leg> : none)} rs_then lua:~session:sleep(3000)--<mark>
+**At the row before all others** one command is enough, because the leg looks for the answer itself:
 
-- The leg takes its steps while it waits. It needs the second wait only when a key was pressed between the two commands.
-- This second wait does not look at keys. They stay in FreeSWITCH's memory until a step asks for them: who knows the menus and types ahead
-  reaches the same place as with FusionPBX alone.
-- The mark behind it is a remark for Lua. It shows to which question this wait belongs.
-- The message has one step more then, `unset rs_then`, and it comes first. So it shows when the leg has taken its steps.
-- RouteSphere looks after that 0.1 seconds later. A leg whose sound does not run through FreeSWITCH (the setting "SIP Bypass Media" of an
-  extension) looks for no messages while it waits. The steps would stay with it and cut the call later on. So it is parked for them, like a
-  phone that only rings. This happens when the phone that was called sends sound already and then refuses the call.
-- If RouteSphere died just between the two commands, the call goes on through FusionPBX's rows after the second wait.
-- A row that an older version of this job wrote has no `rs_then`. Then the command does nothing, and FusionPBX runs the call.
+    expand uuid:<leg> uuid_setvar_multi ${cond('${variable_rs_ask}' == '<mark>' ? <leg> : none)} park_timeout=3:NORMAL_TEMPORARY_FAILURE;rs_then=park
+    expand uuid:<leg> uuid_setvar_multi ${cond('${variable_rs_ask}' == '<mark>' ? <leg> : none)} rs_then=lua:~session:sleep(3000)--<mark>
 
-**A phone that only rings** has no keys to lose, and such a leg looks for no messages while it waits. So it is parked for a moment:
+And this is its word for "FusionPBX does it":
+
+    expand uuid:<leg> uuid_setvar ${cond('${variable_rs_ask}' == '<mark>' ? <leg> : none)} rs_then eval
+
+**At the other row** the leg sleeps in the middle of its list. One that only rings is parked there:
 
     expand uuid:<leg> uuid_setvar ${cond('${variable_rs_ask}' == '<mark>' ? <leg> : none)} park_timeout 3:NORMAL_TEMPORARY_FAILURE
     expand uuid:<leg> uuid_park   ${cond('${variable_rs_ask}' == '<mark>' ? <leg> : none)}
 
-- If RouteSphere died just between `uuid_park` and the message, FreeSWITCH would end the call after 3 seconds.
-- A leg with sound must not be parked this way: FreeSWITCH throws the keys away that are pressed until the steps come.
+One with sound takes its steps while it sleeps. In case a key ends that, it gets the other wait behind it:
+
+    expand uuid:<leg> uuid_setvar ${cond('${variable_rs_ask} ${variable_rs_then}' == '<mark> eval' ? <leg> : none)} rs_then lua:~session:sleep(3000)--<mark>
+
+**With sound RouteSphere looks after the leg 0.1 seconds later,** at both rows. A leg whose sound does not run through FreeSWITCH (the setting "SIP Bypass Media" of an extension) looks for no
+messages while it waits. The steps would stay with it and cut the call later on. So it is parked for them, like a phone that only rings. This happens when the phone that was called sends
+sound already and then refuses the call.
 
 **After the ringing** FusionPBX has a script, `failure_handler`, that looks for a forward on busy or without an answer. Before this script
 the leg asks RouteSphere a second question:
@@ -272,4 +274,4 @@ FreeSWITCH, and `mod_hash` and `mod_lua`, which FusionPBX loads by default.
 ## What it costs
 
 A few more conditions and two events for each step, and the time of one round trip to RouteSphere. With RouteSphere on the same
-server that is a few milliseconds. With the word `first` a step costs less than with FusionPBX alone, because FreeSWITCH does not go through the rows.
+server that is a few milliseconds. With the word `first` a step that RouteSphere does costs less than with FusionPBX alone, because FreeSWITCH does not go through the rows.
