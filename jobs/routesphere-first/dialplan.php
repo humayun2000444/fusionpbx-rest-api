@@ -74,9 +74,12 @@ function rsf_details($name, $does) {
         array('action', 'event', 'Event-Name=CUSTOM,Event-Subclass=routesphere::start', 25, 'true'),
         array('action', 'set', 'rs_ask=${create_uuid()}', 30, null),
         array('action', 'set', 'rs_since=${strmicroepoch()}', 35, null),
+        array('action', 'set', 'rs_then=eval', 37, null),
         array('action', 'event', 'Event-Name=CUSTOM,Event-Subclass=routesphere::call' . ($does ? ',RouteSphere-Does=' . implode(' ', $does) : ''), 40, null),
         array('action', 'sleep', (string) RSF_WAIT_MS, 50, null),
         array('action', 'unset', 'rs_ask', 60, null),
+        array('action', 'execute_extension', '${rs_then} inline', 65, null),
+        array('action', 'unset', 'rs_then', 67, null),
         array('action', 'set', 'rs_silent=${expr(above(${strmicroepoch()}-${rs_since},' . RSF_NOBODY_ANSWERED_MS . '000))}', 70, null),
     ));
 }
@@ -131,15 +134,21 @@ function rsf_rows($database, $name = null) {
     return $database->select($sql . " order by domain_name <> '" . RSF_PUBLIC . "', domain_name", $parameters, 'all') ?: array();
 }
 
-/** 'ours', 'older' (an earlier version of this job wrote it: a call asked again after nobody had answered; the first one had no first event either), or 'other' (somebody has changed it) */
+/**
+ * 'ours', 'older' (an earlier version of this job wrote it), or 'other' (somebody has changed it). The versions before this one, from the last to the
+ * first: the second wait stayed on the call; without the second wait; a call asked again after nobody had answered; without the first event.
+ */
 function rsf_state($row) {
     $uuid = $row['dialplan_uuid'];
     $name = $row['domain_name'];
     $xml = rtrim($row['dialplan_xml']);     // earlier versions of this job left a line break at the end
     $now = rsf_xml($name, $uuid, rsf_does($xml));
-    $second_version = preg_replace('/^.*rs_(since|silent).*\n/m', '', $now);
-    $first_version = preg_replace('/^.*routesphere::start.*\n/m', '', $second_version);
-    return $xml === $now ? 'ours' : (in_array($xml, array($second_version, $first_version), true) ? 'older' : 'other');
+    if ($xml === $now) { return 'ours'; }
+    foreach (array('"unset" data="rs_then"', 'rs_then', 'rs_(since|silent)', 'routesphere::start') as $later) {
+        $now = preg_replace('/^.*' . $later . '.*\n/m', '', $now);
+        if ($xml === $now) { return 'older'; }
+    }
+    return 'other';
 }
 
 function rsf_describe($row) {

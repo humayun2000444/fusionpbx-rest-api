@@ -22,9 +22,12 @@ numbers".
         <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::start" inline="true"/>
         <action application="set" data="rs_ask=${create_uuid()}"/>
         <action application="set" data="rs_since=${strmicroepoch()}"/>
+        <action application="set" data="rs_then=eval"/>
         <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::call,RouteSphere-Does=outside extension"/>
         <action application="sleep" data="2000"/>
         <action application="unset" data="rs_ask"/>
+        <action application="execute_extension" data="${rs_then} inline"/>
+        <action application="unset" data="rs_then"/>
         <action application="set" data="rs_silent=${expr(above(${strmicroepoch()}-${rs_since},1900000))}"/>
     </condition>
 
@@ -40,6 +43,9 @@ numbers".
 
       expand uuid:<leg> uuid_break ${cond('${variable_rs_ask}' == '<mark>' ? <leg> : none)}
 
+- **`rs_then` is what the call does when its wait is over.** `eval` does nothing, and the call goes on. While RouteSphere hands a call its own
+  steps, it writes a second wait there, see "When RouteSphere does it".
+- **A call without `rs_ask` and `rs_then` has no open question.** RouteSphere must know that when a row after this one parks the call for it.
 - **`rs_silent` is 1 when nobody answered.** Every answer ends the wait, so a wait of more than 1.9 seconds had none. Then the second
   condition no longer holds, and this call asks no more. That counts in the 15 seconds after a crash, and when RouteSphere hangs but its
   heartbeat goes on: an incoming call that goes through a time condition and an IVR to an extension would wait 8 seconds otherwise. The
@@ -115,27 +121,53 @@ older version of this job wrote.
 
 ## When RouteSphere does it
 
-It answers with three commands, and all of them do nothing when the leg no longer waits with this mark:
+It gives the leg its steps in one message:
 
-    expand uuid:<leg> uuid_setvar ${cond('${variable_rs_ask}' == '<mark>' ? <leg> : none)} park_timeout 3:NORMAL_TEMPORARY_FAILURE
-    expand uuid:<leg> uuid_park   ${cond('${variable_rs_ask}' == '<mark>' ? <leg> : none)}
     sendmsg <leg>
     call-command: xferext
     application: unset rs_ask
     application: <every other step>
 
-- The leg stands still for a moment (`uuid_park`), and then it gets its steps. If RouteSphere died just between the two, FreeSWITCH would
-  end the call after 3 seconds.
-- It is no transfer. FusionPBX makes a line of each transfer in the call's details, and one of them would be a missed call.
+It is no transfer. FusionPBX makes a line of each transfer in the call's details, and one of them would be a missed call.
+
+A message that comes too late would cut what the call does by then. So RouteSphere first keeps the leg from going on by itself. The command for
+that does nothing when the leg no longer waits with this mark, and then no message is sent.
+
+**A caller who hears something already** (the call is answered, or has early sound) can press keys, and a key ends the wait. So the leg gets a
+second wait behind the first one:
+
+    expand uuid:<leg> uuid_setvar ${cond('${variable_rs_ask} ${variable_rs_then}' == '<mark> eval' ? <leg> : none)} rs_then lua:~session:sleep(3000)--<mark>
+
+- The leg takes its steps while it waits. It needs the second wait only when a key was pressed between the two commands.
+- This second wait does not look at keys. They stay in FreeSWITCH's memory until a step asks for them: who knows the menus and types ahead
+  reaches the same place as with FusionPBX alone.
+- The mark behind it is a remark for Lua. It shows to which question this wait belongs.
+- The message has one step more then, `unset rs_then`, and it comes first. So it shows when the leg has taken its steps.
+- RouteSphere looks after that 0.1 seconds later. A leg whose sound does not run through FreeSWITCH (the setting "SIP Bypass Media" of an
+  extension) looks for no messages while it waits. The steps would stay with it and cut the call later on. So it is parked for them, like a
+  phone that only rings. This happens when the phone that was called sends sound already and then refuses the call.
+- If RouteSphere died just between the two commands, the call goes on through FusionPBX's rows after the second wait.
+- A row that an older version of this job wrote has no `rs_then`. Then the command does nothing, and FusionPBX runs the call. `on` renews the row.
+
+**A phone that only rings** has no keys to lose, and such a leg looks for no messages while it waits. So it is parked for a moment:
+
+    expand uuid:<leg> uuid_setvar ${cond('${variable_rs_ask}' == '<mark>' ? <leg> : none)} park_timeout 3:NORMAL_TEMPORARY_FAILURE
+    expand uuid:<leg> uuid_park   ${cond('${variable_rs_ask}' == '<mark>' ? <leg> : none)}
+
+- If RouteSphere died just between `uuid_park` and the message, FreeSWITCH would end the call after 3 seconds.
+- A leg with sound must not be parked this way: FreeSWITCH throws the keys away that are pressed until the steps come.
 
 **After the ringing** FusionPBX has a script, `failure_handler`, that looks for a forward on busy or without an answer. Before this script
 the leg asks RouteSphere a second question:
 
     <action application="set" data="rs_ask=${create_uuid()}"/>
     <action application="set" data="rs_since=${strmicroepoch()}"/>
+    <action application="set" data="rs_then=eval"/>
     <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::rang"/>
     <action application="sleep" data="${cond('${expr(below(${strepoch()}-${hash(select/routesphere/alive)},15))}' == '1' ? 2000 : 0)}"/>
     <action application="unset" data="rs_ask"/>
+    <action application="execute_extension" data="${rs_then} inline"/>
+    <action application="unset" data="rs_then"/>
     <action application="set" data="rs_silent=${expr(above(${strmicroepoch()}-${rs_since},1900000))}"/>
 
 These steps come from RouteSphere, not from the row. RouteSphere forwards the call, or it lets the leg go on: then FusionPBX's script and the
@@ -145,7 +177,7 @@ script forwards the call, the next step does not ask again.
 `sync-rest-api.sh` does not deploy the folders under `jobs/`. Copy this folder to the server and run it there.
 
 RouteSphere needs `routesphere.pbx.enabled=true` (routesphere, module `callflow-pbx`), an event socket connection to this
-FreeSWITCH, and `mod_hash`, which FusionPBX loads by default.
+FreeSWITCH, and `mod_hash` and `mod_lua`, which FusionPBX loads by default.
 
 ## What it costs
 
