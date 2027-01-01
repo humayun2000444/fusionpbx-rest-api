@@ -133,8 +133,12 @@ function do_action($body) {
     // Voicemail settings
     $voicemail_enabled = isset($body->voicemailEnabled) ? $body->voicemailEnabled :
                         (isset($body->voicemail_enabled) ? $body->voicemail_enabled : 'true');
+    // Without one FusionPBX's page makes one of digits, because it is typed on a phone. Never the SIP password: that has letters
     $voicemail_password = isset($body->voicemailPassword) ? $body->voicemailPassword :
-                         (isset($body->voicemail_password) ? $body->voicemail_password : $password);
+                         (isset($body->voicemail_password) ? $body->voicemail_password : '');
+    if ((string)$voicemail_password === '') {
+        $voicemail_password = generate_voicemail_password($database, $db_domain_uuid);
+    }
     $voicemail_mail_to = isset($body->voicemailMailTo) ? $body->voicemailMailTo :
                         (isset($body->voicemail_mail_to) ? $body->voicemail_mail_to : null);
     $voicemail_file = isset($body->voicemailFile) ? $body->voicemailFile :
@@ -527,6 +531,23 @@ function do_action($body) {
         "domain_uuid" => $db_domain_uuid,
         "domain_name" => $db_domain_name
     );
+}
+
+/**
+ * A voicemail password as FusionPBX's page makes it: digits, as many as the setting voicemail / password_length says (6 without it)
+ */
+function generate_voicemail_password($database, $domain_uuid) {
+    $sql = "select coalesce(
+                (select domain_setting_value from v_domain_settings where domain_uuid = :domain_uuid and domain_setting_category = 'voicemail'
+                    and domain_setting_subcategory = 'password_length' and domain_setting_enabled = 'true' limit 1),
+                (select default_setting_value from v_default_settings where default_setting_category = 'voicemail'
+                    and default_setting_subcategory = 'password_length' and default_setting_enabled = 'true' limit 1))";
+    $length = (int)$database->select($sql, array('domain_uuid' => $domain_uuid), 'column');
+    $password = '';
+    for ($i = 0; $i < ($length > 0 ? $length : 6); $i++) {
+        $password .= random_int(0, 9);
+    }
+    return $password;
 }
 
 /**
