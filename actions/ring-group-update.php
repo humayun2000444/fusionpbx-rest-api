@@ -33,10 +33,21 @@ function do_action($body) {
     $domain_name = $rg["domain_name"];
     $dialplan_uuid = $rg["dialplan_uuid"];
 
-    // Get updated values or keep existing
+    // Get updated values or keep existing.
+    //
+    // An optional field that is sent empty, as null or "", is emptied, as the
+    // GUI does with a field left blank. The portal sends null for it, and
+    // isset() is false for null, so the old value stayed: a greeting could be
+    // chosen but never taken out again. A field that is not sent keeps its value.
+    $rg_optional = function ($field) use ($body, $rg) {
+        if (!property_exists($body, $field)) {
+            return $rg[$field];
+        }
+        return $body->$field === "" ? null : $body->$field;
+    };
     $ring_group_name = isset($body->ring_group_name) ? preg_replace("/[^A-Za-z0-9\- ]/", "", $body->ring_group_name) : $rg["ring_group_name"];
     $ring_group_extension = isset($body->ring_group_extension) ? $body->ring_group_extension : $rg["ring_group_extension"];
-    $ring_group_greeting = isset($body->ring_group_greeting) ? $body->ring_group_greeting : $rg["ring_group_greeting"];
+    $ring_group_greeting = $rg_optional("ring_group_greeting");
 
     // The greeting is stored as the recording FILENAME: find_file.lua looks it
     // up as <recordings_dir>/<domain>/<value>. A client that sends the
@@ -65,19 +76,19 @@ function do_action($body) {
 
     $ring_group_strategy = isset($body->ring_group_strategy) ? $body->ring_group_strategy : $rg["ring_group_strategy"];
     $ring_group_call_timeout = isset($body->ring_group_call_timeout) ? (int)$body->ring_group_call_timeout : $rg["ring_group_call_timeout"];
-    $ring_group_forward_destination = isset($body->ring_group_forward_destination) ? $body->ring_group_forward_destination : $rg["ring_group_forward_destination"];
-    $ring_group_caller_id_name = isset($body->ring_group_caller_id_name) ? $body->ring_group_caller_id_name : $rg["ring_group_caller_id_name"];
-    $ring_group_caller_id_number = isset($body->ring_group_caller_id_number) ? $body->ring_group_caller_id_number : $rg["ring_group_caller_id_number"];
-    $ring_group_cid_name_prefix = isset($body->ring_group_cid_name_prefix) ? $body->ring_group_cid_name_prefix : $rg["ring_group_cid_name_prefix"];
-    $ring_group_cid_number_prefix = isset($body->ring_group_cid_number_prefix) ? $body->ring_group_cid_number_prefix : $rg["ring_group_cid_number_prefix"];
-    $ring_group_timeout_app = isset($body->ring_group_timeout_app) ? $body->ring_group_timeout_app : $rg["ring_group_timeout_app"];
-    $ring_group_timeout_data = isset($body->ring_group_timeout_data) ? $body->ring_group_timeout_data : $rg["ring_group_timeout_data"];
-    $ring_group_distinctive_ring = isset($body->ring_group_distinctive_ring) ? $body->ring_group_distinctive_ring : $rg["ring_group_distinctive_ring"];
-    $ring_group_ringback = isset($body->ring_group_ringback) ? $body->ring_group_ringback : $rg["ring_group_ringback"];
-    $ring_group_missed_call_app = isset($body->ring_group_missed_call_app) ? $body->ring_group_missed_call_app : $rg["ring_group_missed_call_app"];
-    $ring_group_missed_call_data = isset($body->ring_group_missed_call_data) ? $body->ring_group_missed_call_data : $rg["ring_group_missed_call_data"];
-    $ring_group_description = isset($body->ring_group_description) ? $body->ring_group_description : $rg["ring_group_description"];
-    $ring_group_forward_toll_allow = isset($body->ring_group_forward_toll_allow) ? $body->ring_group_forward_toll_allow : $rg["ring_group_forward_toll_allow"];
+    $ring_group_forward_destination = $rg_optional("ring_group_forward_destination");
+    $ring_group_caller_id_name = $rg_optional("ring_group_caller_id_name");
+    $ring_group_caller_id_number = $rg_optional("ring_group_caller_id_number");
+    $ring_group_cid_name_prefix = $rg_optional("ring_group_cid_name_prefix");
+    $ring_group_cid_number_prefix = $rg_optional("ring_group_cid_number_prefix");
+    $ring_group_timeout_app = $rg_optional("ring_group_timeout_app");
+    $ring_group_timeout_data = $rg_optional("ring_group_timeout_data");
+    $ring_group_distinctive_ring = $rg_optional("ring_group_distinctive_ring");
+    $ring_group_ringback = $rg_optional("ring_group_ringback");
+    $ring_group_missed_call_app = $rg_optional("ring_group_missed_call_app");
+    $ring_group_missed_call_data = $rg_optional("ring_group_missed_call_data");
+    $ring_group_description = $rg_optional("ring_group_description");
+    $ring_group_forward_toll_allow = $rg_optional("ring_group_forward_toll_allow");
     $ring_group_context = $domain_name;
 
     // Normalise the timeout destination into exactly what the FusionPBX GUI

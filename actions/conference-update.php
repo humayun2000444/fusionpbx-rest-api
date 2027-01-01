@@ -48,16 +48,27 @@ function do_action($body) {
         return array("error" => "Domain name is not usable in a dialplan", "code" => 500);
     }
 
-    // Get updated values or keep existing
+    // Get updated values or keep existing.
+    //
+    // An optional field that is sent empty, as null or "", is emptied, as the
+    // GUI does with a field left blank. The portal sends null for it, and
+    // isset() is false for null, so the old value stayed: a PIN could be set
+    // but never taken off again. A field that is not sent keeps its value.
+    $conf_optional = function ($field) use ($body, $conf) {
+        if (!property_exists($body, $field)) {
+            return $conf[$field];
+        }
+        return $body->$field === "" ? null : $body->$field;
+    };
     $conference_name = isset($body->conference_name) ? preg_replace("/[^A-Za-z0-9\- ]/", "", $body->conference_name) : $conf["conference_name"];
     $conference_extension = isset($body->conference_extension) ? $body->conference_extension : $conf["conference_extension"];
-    $conference_pin_number = isset($body->conference_pin_number) ? $body->conference_pin_number : $conf["conference_pin_number"];
+    $conference_pin_number = $conf_optional("conference_pin_number");
     $conference_profile = isset($body->conference_profile) ? $body->conference_profile : $conf["conference_profile"];
     $conference_flags = isset($body->conference_flags) ? $body->conference_flags : $conf["conference_flags"];
-    $conference_email_address = isset($body->conference_email_address) ? $body->conference_email_address : $conf["conference_email_address"];
-    $conference_account_code = isset($body->conference_account_code) ? $body->conference_account_code : $conf["conference_account_code"];
+    $conference_email_address = $conf_optional("conference_email_address");
+    $conference_account_code = $conf_optional("conference_account_code");
     $conference_order = isset($body->conference_order) ? (int)$body->conference_order : $conf["conference_order"];
-    $conference_description = isset($body->conference_description) ? $body->conference_description : $conf["conference_description"];
+    $conference_description = $conf_optional("conference_description");
     $conference_context = $domain_name;
 
     // Handle enabled field
