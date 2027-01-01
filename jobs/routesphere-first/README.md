@@ -8,7 +8,8 @@ numbers".
 - **RouteSphere says "FusionPBX does it":** the call runs on through the domain's other rows. Nothing in the call was changed.
 - **RouteSphere does it itself:** it gives the leg its own list of steps. It does so only for what the row allows, see "Features" and
   "When RouteSphere does it".
-- **No answer:** after 2 seconds the call runs on by itself.
+- **No answer:** after 2 seconds the call runs on by itself. It does not ask again, so a call waits for nobody only once, however many
+  steps it has.
 - **RouteSphere is not there:** the row does not ask at all, so nobody waits.
 
 ## The row
@@ -16,12 +17,15 @@ numbers".
 `RouteSphere-first`, order 11, right after `user_exists` (10) and before all other steps:
 
     <condition field="${expr(below(${strepoch()}-${hash(select/routesphere/alive)},15))}" expression="^1$"/>
+    <condition field="${rs_silent}" expression="^0?$"/>
     <condition field="destination_number" expression="^[0-9*#+]{1,40}$">
         <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::start" inline="true"/>
         <action application="set" data="rs_ask=${create_uuid()}"/>
+        <action application="set" data="rs_since=${strmicroepoch()}"/>
         <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::call,RouteSphere-Does=outside extension"/>
         <action application="sleep" data="2000"/>
         <action application="unset" data="rs_ask"/>
+        <action application="set" data="rs_silent=${expr(above(${strmicroepoch()}-${rs_since},1900000))}"/>
     </condition>
 
 - **The first condition is the heartbeat.** RouteSphere writes FreeSWITCH's own time into `hash routesphere/alive` every 5 seconds.
@@ -36,6 +40,10 @@ numbers".
 
       expand uuid:<leg> uuid_break ${cond('${variable_rs_ask}' == '<mark>' ? <leg> : none)}
 
+- **`rs_silent` is 1 when nobody answered.** Every answer ends the wait, so a wait of more than 1.9 seconds had none. Then the second
+  condition no longer holds, and this call asks no more. That counts in the 15 seconds after a crash, and when RouteSphere hangs but its
+  heartbeat goes on: an incoming call that goes through a time condition and an IVR to an extension would wait 8 seconds otherwise. The
+  variable stays on the leg and so in its call record: a 1 there shows a call that RouteSphere did not answer.
 - The wait is `sleep`: the phone hears nothing of it, and the call is not answered by it.
 - FreeSWITCH clears an old break when an application starts. A word that arrives between `event` and `sleep` is therefore lost.
   RouteSphere says it a second time after 0.1 seconds.
@@ -69,7 +77,7 @@ Run it as root on the FusionPBX server, from any folder:
     php dialplan.php plan  <domain>     # what "on" would write; changes nothing
     php dialplan.php on    <domain>     # make the row if needed, and switch it on
     php dialplan.php off   <domain>     # FusionPBX runs the domain's calls alone again
-    php dialplan.php does  <domain> outside extension incoming time   # what RouteSphere may do itself; without a feature: nothing
+    php dialplan.php does  <domain> outside extension incoming time ivr   # what RouteSphere may do itself; without a feature: nothing
     php dialplan.php remove <domain>    # take the row out
 
 For the incoming numbers, write `public` in the place of the domain (`on`, `off`, `plan`, `remove`).
@@ -99,6 +107,12 @@ older version of this job wrote.
   counts now. It knows the day and the time in all forms that FusionPBX's page writes. A time zone on the call and a condition that
   FreeSWITCH itself cannot read stay with FusionPBX.
 
+- **`ivr`:** the call comes to an IVR menu. RouteSphere gives the leg the steps of the menu's row: the wait of a second, the language, the
+  hold music, the menu, and what comes after it when the caller presses nothing. FreeSWITCH's own engine plays the menu and listens for the
+  keys, with the settings that FusionPBX's script gives it, as before. A number that a key leads to is the next step of the call, and it
+  asks RouteSphere again. What a key does without leaving the menu (an announcement, a menu below this one, a request to a web server) goes
+  on without RouteSphere.
+
 ## When RouteSphere does it
 
 It answers with three commands, and all of them do nothing when the leg no longer waits with this mark:
@@ -118,12 +132,15 @@ It answers with three commands, and all of them do nothing when the leg no longe
 the leg asks RouteSphere a second question:
 
     <action application="set" data="rs_ask=${create_uuid()}"/>
+    <action application="set" data="rs_since=${strmicroepoch()}"/>
     <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::rang"/>
     <action application="sleep" data="${cond('${expr(below(${strepoch()}-${hash(select/routesphere/alive)},15))}' == '1' ? 2000 : 0)}"/>
     <action application="unset" data="rs_ask"/>
+    <action application="set" data="rs_silent=${expr(above(${strmicroepoch()}-${rs_since},1900000))}"/>
 
 These steps come from RouteSphere, not from the row. RouteSphere forwards the call, or it lets the leg go on: then FusionPBX's script and the
-voicemail run. They also run when RouteSphere is gone by then, without a wait.
+voicemail run. They also run when RouteSphere is gone by then: without a wait, or after 2 seconds when it crashed in the last 15. Where the
+script forwards the call, the next step does not ask again.
 
 `sync-rest-api.sh` does not deploy the folders under `jobs/`. Copy this folder to the server and run it there.
 
@@ -132,5 +149,5 @@ FreeSWITCH, and `mod_hash`, which FusionPBX loads by default.
 
 ## What it costs
 
-Two more conditions and an event for each step, and the time of one round trip to RouteSphere. With RouteSphere on the same
+Three more conditions and two events for each step, and the time of one round trip to RouteSphere. With RouteSphere on the same
 server that is a few milliseconds.

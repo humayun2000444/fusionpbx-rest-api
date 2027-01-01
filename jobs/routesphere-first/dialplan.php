@@ -11,7 +11,8 @@
  *   php dialplan.php remove <domain>           take it out
  *
  * The features: outside (a phone calls an outside number), extension (somebody calls an extension: its forwards, follow me, the
- * ringing, and what comes after it), incoming (a call comes to one of the domain's incoming numbers), time (a time condition).
+ * ringing, and what comes after it), incoming (a call comes to one of the domain's incoming numbers), time (a time condition),
+ * ivr (an IVR menu; the number that a key leads to is the next step of the call, and it asks again).
  *
  * A call to an incoming number runs in the context "public" first, which all domains share. So "incoming" needs the row there too, once for
  * the whole server: "public" in the place of the domain. Only the numbers of domains that allow "incoming" ask; the others do not notice it.
@@ -53,8 +54,10 @@ const RSF_HEARTBEAT_SECONDS = 15;
 /** And here the incoming numbers that ask, each between two commas. */
 const RSF_NUMBERS = 'routesphere/numbers';
 const RSF_WAIT_MS = 2000;
+/** An answer ends the wait. So a call that has waited longer than this got none, and it does not ask again, whatever it goes through. */
+const RSF_NOBODY_ANSWERED_MS = 1900;
 /** What RouteSphere can do itself. The row's question carries the ones that it may do in this domain. */
-const RSF_FEATURES = array('outside', 'extension', 'incoming', 'time');
+const RSF_FEATURES = array('outside', 'extension', 'incoming', 'time', 'ivr');
 
 /**
  * The detail rows, in the GUI's terms: tag, type (field / application), data (expression / data), order, inline.
@@ -65,13 +68,16 @@ function rsf_details($name, $does) {
     $is_one_that_asks = $name === RSF_PUBLIC ? array(array('condition', '${hash(select/' . RSF_NUMBERS . ')}', ',\Q${destination_number}\E,', 22, null)) : array();
     return array_merge(array(
         array('condition', '${expr(below(${strepoch()}-${hash(select/' . RSF_HEARTBEAT . ')},' . RSF_HEARTBEAT_SECONDS . '))}', '^1$', 10, null),
+        array('condition', '${rs_silent}', '^0?$', 15, null),
         array('condition', 'destination_number', '^[0-9*#+]{1,40}$', 20, null)),
         $is_one_that_asks, array(
         array('action', 'event', 'Event-Name=CUSTOM,Event-Subclass=routesphere::start', 25, 'true'),
         array('action', 'set', 'rs_ask=${create_uuid()}', 30, null),
+        array('action', 'set', 'rs_since=${strmicroepoch()}', 35, null),
         array('action', 'event', 'Event-Name=CUSTOM,Event-Subclass=routesphere::call' . ($does ? ',RouteSphere-Does=' . implode(' ', $does) : ''), 40, null),
         array('action', 'sleep', (string) RSF_WAIT_MS, 50, null),
         array('action', 'unset', 'rs_ask', 60, null),
+        array('action', 'set', 'rs_silent=${expr(above(${strmicroepoch()}-${rs_since},' . RSF_NOBODY_ANSWERED_MS . '000))}', 70, null),
     ));
 }
 
@@ -125,14 +131,15 @@ function rsf_rows($database, $name = null) {
     return $database->select($sql . " order by domain_name <> '" . RSF_PUBLIC . "', domain_name", $parameters, 'all') ?: array();
 }
 
-/** 'ours', 'older' (the first version of this job wrote it: without the first event), or 'other' (somebody has changed it) */
+/** 'ours', 'older' (an earlier version of this job wrote it: a call asked again after nobody had answered; the first one had no first event either), or 'other' (somebody has changed it) */
 function rsf_state($row) {
     $uuid = $row['dialplan_uuid'];
     $name = $row['domain_name'];
     $xml = rtrim($row['dialplan_xml']);     // earlier versions of this job left a line break at the end
-    if ($xml === rsf_xml($name, $uuid, rsf_does($xml))) { return 'ours'; }
-    $first_version = preg_replace('/^.*routesphere::start.*\n/m', '', rsf_xml($name, $uuid, array()));
-    return $xml === $first_version ? 'older' : 'other';
+    $now = rsf_xml($name, $uuid, rsf_does($xml));
+    $second_version = preg_replace('/^.*rs_(since|silent).*\n/m', '', $now);
+    $first_version = preg_replace('/^.*routesphere::start.*\n/m', '', $second_version);
+    return $xml === $now ? 'ours' : (in_array($xml, array($second_version, $first_version), true) ? 'older' : 'other');
 }
 
 function rsf_describe($row) {
@@ -264,7 +271,7 @@ if ($command === 'does') {
     if (!rsf_rewrite($database, $domain, $row['dialplan_uuid'], $does)) { rsf_stop("ABORT: the row could not be written; it is as it was"); }
 }
 if ($command === 'on') {
-    if ($state === 'older' && !rsf_rewrite($database, $domain, $row['dialplan_uuid'], array())) { rsf_stop("ABORT: the row could not be renewed; it is as it was"); }
+    if ($state === 'older' && !rsf_rewrite($database, $domain, $row['dialplan_uuid'], rsf_does($row['dialplan_xml']))) { rsf_stop("ABORT: the row could not be renewed; it is as it was"); }
     if ($row) { rsf_switch($database, $row['dialplan_uuid'], 'true'); }
     elseif (!rsf_create($database, $domain)) { rsf_stop("ABORT: the row could not be written; nothing was left behind"); }
 }
