@@ -34,6 +34,8 @@ Run it as root on the server that has FusionPBX's database, from any folder:
   RouteSphere reads that one again and not all of them.
 - Not write: it has no right to, and its connections are read-only.
 - Not get in the way: 5 connections at most, a query ends after 10 seconds, it waits 2 seconds for a lock.
+- Its queries are not compiled (`jit = off`). With many domains PostgreSQL takes some of them for long ones and compiles them first, which takes longer than the
+  query itself: with 282 domains the incoming numbers took 380 ms, and 85 ms without it. This counts for this login only.
 - **`dialplan_xml` is the exception to know about.** It is the text FreeSWITCH runs, and some of FusionPBX's own rows have a PIN
   in it (recordings, eavesdrop, wake-up call). config-manager reads that text and passes on only the conditions, the names of the
   applications, and where a call is sent. Keep the password file as safe as the other passwords.

@@ -102,6 +102,10 @@ alter role $ROLE set default_transaction_read_only = on;
 alter role $ROLE set statement_timeout = '10s';
 alter role $ROLE set lock_timeout = '2s';
 alter role $ROLE set idle_in_transaction_session_timeout = '10s';
+-- On a server with many domains PostgreSQL takes a question for a long one and compiles it first (JIT). That takes longer than the question itself. Versions before 11 do not do that.
+do \$\$ begin
+    if exists (select from pg_settings where name = 'jit') then alter role $ROLE set jit = off; end if;
+end \$\$;
 revoke all on all tables in schema public from $ROLE;
 -- xmin is PostgreSQL's own column: which transaction wrote the row. By it config-manager sees which domain has changed.
 do \$\$
