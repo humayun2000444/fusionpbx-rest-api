@@ -2,6 +2,8 @@
 
 $required_params = array("queueName", "queueExtension");
 
+require_once dirname(__FILE__) . '/../lib/dialplan_cache.php';
+
 /**
  * The 400 reply for the first queue value that may not reach the dialplan XML,
  * callcenter.conf or an ESL command, or null when all may. Data that runs or
@@ -339,9 +341,5 @@ function create_queue_dialplan($database, $dialplan_uuid, $domain_uuid, $domain_
         VALUES (:uuid, :domain_uuid, :dialplan_uuid, 'action', 'hangup', '', '2', :ord)",
         array("uuid" => uuid(), "domain_uuid" => $domain_uuid, "dialplan_uuid" => $dialplan_uuid, "ord" => $y * 10));
 
-    // Clear dialplan cache for this domain
-    $cache_file = '/var/cache/fusionpbx/dialplan.' . $domain_name;
-    if (file_exists($cache_file)) {
-        @unlink($cache_file);
-    }
+    dialplan_cache_clear($domain_name);
 }

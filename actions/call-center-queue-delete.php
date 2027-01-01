@@ -2,6 +2,8 @@
 
 $required_params = array("callCenterQueueUuid");
 
+require_once dirname(__FILE__) . '/../lib/dialplan_cache.php';
+
 function do_action($body) {
     global $domain_uuid;
 
@@ -36,6 +38,8 @@ function do_action($body) {
         // Delete dialplan
         $sql_delete_dialplan = "DELETE FROM v_dialplans WHERE dialplan_uuid = :dialplan_uuid";
         $database->execute($sql_delete_dialplan, array("dialplan_uuid" => $dialplan_uuid));
+        // without this the number of the deleted queue goes on to the queue application
+        dialplan_cache_clear($domain_name);
     }
 
     // Delete queue

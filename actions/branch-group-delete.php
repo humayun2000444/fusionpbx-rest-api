@@ -1,6 +1,7 @@
 <?php
 
 require_once dirname(__FILE__) . '/../lib/branch-scope.php';
+require_once dirname(__FILE__) . '/../lib/dialplan_cache.php';
 
 $required_params = array("branchGroupUuid");
 
@@ -50,12 +51,7 @@ function do_action($body) {
                 "DELETE FROM v_dialplans WHERE domain_uuid = :domain_uuid AND app_uuid = :app_uuid",
                 array("domain_uuid" => $member['domain_uuid'], "app_uuid" => branch_app_uuid())
             );
-            // Clear dialplan cache
-            $cache_file = '/var/cache/fusionpbx/dialplan.' . $member['domain_name'];
-            // the name comes from the database and becomes part of a file path: only a plain domain name
-            if (rest_is_domain_name($member['domain_name']) && file_exists($cache_file)) {
-                @unlink($cache_file);
-            }
+            dialplan_cache_clear($member['domain_name']);
         }
     }
 

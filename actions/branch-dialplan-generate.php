@@ -4,6 +4,7 @@
 // Each domain gets dialplan entries to route calls to other branch domains via prefix
 
 require_once dirname(__FILE__) . '/../lib/branch-scope.php';
+require_once dirname(__FILE__) . '/../lib/dialplan_cache.php';
 
 $required_params = array("branchGroupUuid");
 
@@ -208,11 +209,7 @@ function do_action($body) {
                 "routeCount" => count($members) - 1
             );
 
-            // Clear dialplan cache for this domain
-            $cache_file = '/var/cache/fusionpbx/dialplan.' . $source_domain_name;
-            if (file_exists($cache_file)) {
-                @unlink($cache_file);
-            }
+            dialplan_cache_clear($source_domain_name);
 
         } catch (Exception $e) {
             $errors[] = "Error for domain " . $source_domain_name . ": " . $e->getMessage();

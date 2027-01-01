@@ -5,15 +5,10 @@
 
 define('BOSS_SEC_APP_UUID', 'b0555ec4-e7a4-4000-b055-000000000001');
 
+require_once dirname(__FILE__) . '/../lib/dialplan_cache.php';
+
 function clear_dialplan_cache($domain_name) {
-    // the name comes from the database and becomes part of a file path: only a plain domain name
-    if (!rest_is_domain_name($domain_name)) {
-        return;
-    }
-    $cache_file = '/var/cache/fusionpbx/dialplan.' . $domain_name;
-    if (file_exists($cache_file)) {
-        @unlink($cache_file);
-    }
+    dialplan_cache_clear($domain_name);
 }
 
 /**

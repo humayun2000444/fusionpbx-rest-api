@@ -10,7 +10,7 @@ function do_action($body) {
     $database = new database;
 
     // Get current state
-    $sql = "SELECT dialplan_enabled, dialplan_name, dialplan_number
+    $sql = "SELECT dialplan_enabled, dialplan_name, dialplan_number, dialplan_context
             FROM v_dialplans
             WHERE dialplan_uuid = :dialplan_uuid
             AND app_uuid = '4b821450-926b-175a-af93-a03c441818b1'";
@@ -27,6 +27,14 @@ function do_action($body) {
         "enabled" => $new_enabled,
         "dialplan_uuid" => $dialplan_uuid
     ));
+
+    // FreeSWITCH gets FusionPBX's cached text of the context, which never expires: until it is
+    // cleared, calls go on as before the switch. The GUI clears it too
+    // (app/time_conditions/resources/classes/time_conditions.php).
+    if (class_exists('cache')) {
+        $cache = new cache;
+        $cache->delete("dialplan:" . $existing['dialplan_context']);
+    }
 
     // Reload dialplan
     require_once "resources/switch.php";

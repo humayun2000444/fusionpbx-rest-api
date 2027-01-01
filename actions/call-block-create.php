@@ -2,6 +2,8 @@
 
 $required_params = array("callBlockNumber");
 
+require_once dirname(__FILE__) . '/../lib/dialplan_cache.php';
+
 if (!function_exists('call_block_action_error')) {
     /**
      * The block action is run by FusionPBX's call-block script when a blocked
@@ -180,11 +182,7 @@ function do_action($body) {
 
     // Clear dialplan cache and reload
     $domain_result = $database->select("SELECT domain_name FROM v_domains WHERE domain_uuid = :uuid", array("uuid" => $db_domain_uuid), "row");
-    // the name comes from the database and becomes part of a file path: only a plain domain name
-    if ($domain_result && rest_is_domain_name($domain_result['domain_name'])) {
-        $cache_file = '/var/cache/fusionpbx/dialplan.' . $domain_result['domain_name'];
-        if (file_exists($cache_file)) @unlink($cache_file);
-    }
+    if ($domain_result) { dialplan_cache_clear($domain_result['domain_name']); }
     require_once "resources/switch.php";
     $esl = event_socket::create();
     if ($esl) event_socket::api("reloadxml");

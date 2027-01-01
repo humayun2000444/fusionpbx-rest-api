@@ -1,6 +1,8 @@
 <?php
 $required_params = array("domain_uuid", "name", "extension", "destinations", "strategy");
 
+require_once dirname(__FILE__) . '/../lib/dialplan_cache.php';
+
 function do_action($body) {
     // The extension is written into the dialplan's destination_number expression:
     // an extension (no quotes, braces or $), regex-quoted there below - an
@@ -137,5 +139,6 @@ function do_action($body) {
         error_log("RINGGROUP_CREATE_ERROR: " . $body->extension . ": " . $reason);
         return array("error" => "error adding ring group: " . $reason);
     }
+    dialplan_cache_clear($domain_name);
     return $ring_group;
 }
