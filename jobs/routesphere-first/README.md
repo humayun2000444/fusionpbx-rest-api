@@ -83,7 +83,7 @@ Run it as root on the FusionPBX server, from any folder:
     php dialplan.php plan  <domain>     # what "on" would write; changes nothing
     php dialplan.php on    <domain>     # make the row if needed, and switch it on
     php dialplan.php off   <domain>     # FusionPBX runs the domain's calls alone again
-    php dialplan.php does  <domain> outside extension incoming time ivr   # what RouteSphere may do itself; without a feature: nothing
+    php dialplan.php does  <domain> outside extension incoming time ivr group   # what RouteSphere may do itself; without a feature: nothing
     php dialplan.php remove <domain>    # take the row out
 
 For the incoming numbers, write `public` in the place of the domain (`on`, `off`, `plan`, `remove`).
@@ -110,14 +110,21 @@ older version of this job wrote.
   (record the call, the tone while it rings, where it goes). This also needs the row in `public`.
 
 - **`time`:** the call comes to a time condition. RouteSphere looks at FreeSWITCH's clock and gives the leg the steps of the group that
-  counts now. It knows the day and the time in all forms that FusionPBX's page writes. A time zone on the call and a condition that
-  FreeSWITCH itself cannot read stay with FusionPBX.
+  counts now. It knows the day and the time in all forms that FusionPBX's page writes. When a row gives the call a time zone (the variable
+  `timezone`), the time there counts, as it does for FreeSWITCH. A condition that FreeSWITCH itself cannot read stays with FusionPBX.
 
 - **`ivr`:** the call comes to an IVR menu. RouteSphere gives the leg the steps of the menu's row: the wait of a second, the language, the
   hold music, the menu, and what comes after it when the caller presses nothing. FreeSWITCH's own engine plays the menu and listens for the
   keys, with the settings that FusionPBX's script gives it, as before. A number that a key leads to is the next step of the call, and it
   asks RouteSphere again. What a key does without leaving the menu (an announcement, a menu below this one, a request to a web server) goes
   on without RouteSphere.
+
+- **`group`:** the call comes to a ring group. RouteSphere works out from the group's settings who is rung, how long, and what comes when
+  nobody takes the call, and the leg gets plain steps of FreeSWITCH for that. FusionPBX's script `ring_groups` does not run. The caller, the
+  phones and the list of calls notice no difference. A group with something that RouteSphere does not do itself (a strategy `random`, call
+  screening, follow me or forwards of the group, a prefix, a distinctive ring, a mail about a missed call, a value in an unusual form) is
+  rung by the script as before, as one of the leg's steps. RouteSphere's log says why. This needs the column `ring_group_missed_call_app`
+  in the login's rights (jobs/routesphere-settings); without it every group is left to the script.
 
 ## When RouteSphere does it
 
@@ -164,7 +171,7 @@ the leg asks RouteSphere a second question:
     <action application="set" data="rs_since=${strmicroepoch()}"/>
     <action application="set" data="rs_then=eval"/>
     <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::rang"/>
-    <action application="sleep" data="${cond('${expr(below(${strepoch()}-${hash(select/routesphere/alive)},15))}' == '1' ? 2000 : 0)}"/>
+    <action application="sleep" data="${cond('${expr(below(${strepoch()}-${hash(select/routesphere/alive)},15)*(1-0${rs_silent}))}' == '1' ? 2000 : 0)}"/>
     <action application="unset" data="rs_ask"/>
     <action application="execute_extension" data="${rs_then} inline"/>
     <action application="unset" data="rs_then"/>
@@ -173,6 +180,15 @@ the leg asks RouteSphere a second question:
 These steps come from RouteSphere, not from the row. RouteSphere forwards the call, or it lets the leg go on: then FusionPBX's script and the
 voicemail run. They also run when RouteSphere is gone by then: without a wait, or after 2 seconds when it crashed in the last 15. Where the
 script forwards the call, the next step does not ask again.
+
+**In the middle of a ring group** the leg asks with the same steps and the event `routesphere::group`, where the script would look at
+something:
+
+- After the greeting, because a phone may have come or gone meanwhile.
+- Before the next member of a group that rings one after the other (strategy Rollover), because a member who is on a call is left out. The
+  event then names who has not rung yet, for example `RouteSphere-To-Come=102 103`.
+
+The leg's list is complete without an answer, up to what comes when nobody takes the call. So a group rings on when RouteSphere is gone.
 
 `sync-rest-api.sh` does not deploy the folders under `jobs/`. Copy this folder to the server and run it there.
 

@@ -12,7 +12,7 @@
  *
  * The features: outside (a phone calls an outside number), extension (somebody calls an extension: its forwards, follow me, the
  * ringing, and what comes after it), incoming (a call comes to one of the domain's incoming numbers), time (a time condition),
- * ivr (an IVR menu; the number that a key leads to is the next step of the call, and it asks again).
+ * ivr (an IVR menu; the number that a key leads to is the next step of the call, and it asks again), group (a ring group).
  *
  * A call to an incoming number runs in the context "public" first, which all domains share. So "incoming" needs the row there too, once for
  * the whole server: "public" in the place of the domain. Only the numbers of domains that allow "incoming" ask; the others do not notice it.
@@ -57,7 +57,7 @@ const RSF_WAIT_MS = 2000;
 /** An answer ends the wait. So a call that has waited longer than this got none, and it does not ask again, whatever it goes through. */
 const RSF_NOBODY_ANSWERED_MS = 1900;
 /** What RouteSphere can do itself. The row's question carries the ones that it may do in this domain. */
-const RSF_FEATURES = array('outside', 'extension', 'incoming', 'time', 'ivr');
+const RSF_FEATURES = array('outside', 'extension', 'incoming', 'time', 'ivr', 'group');
 
 /**
  * The detail rows, in the GUI's terms: tag, type (field / application), data (expression / data), order, inline.
