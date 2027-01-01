@@ -1,6 +1,6 @@
 <?php
 /*
- * Does everybody who changes a dialplan row also clear FusionPBX's cached text of it, and in the way that is heard of?
+ * Does everybody who changes a dialplan row or an extension also clear FusionPBX's cached text of it, and in the way that is heard of?
  * See lib/dialplan_cache.php. Needs PHP only: no database, no FreeSWITCH.
  *
  *     php tools/test_dialplan_cache.php
@@ -58,6 +58,15 @@ foreach (glob("$root/actions/*.php") as $file) {
     $text = file_get_contents($file);
     if (strpos($text, '/var/cache/fusionpbx/dialplan.') === false) { continue; }
     check(basename($file) . ' does not only delete the file', preg_match($clears, $text) === 1);
+}
+
+// The same for what belongs to an extension: its login is cached too, and RouteSphere reads the settings again when it hears of it.
+$clears = '/->delete\(\s*[\'"]directory:/';
+foreach (glob("$root/actions/*.php") as $file) {
+    $text = file_get_contents($file);
+    if (!preg_match('/(?:insert\s+into|update|delete\s+from)\s+v_(?:extensions|extension_settings|follow_me|follow_me_destinations)\b|\[[\'"](?:extensions|extension_settings|follow_me|follow_me_destinations)[\'"]\]/i', $text)) { continue; }
+    if (preg_match('/-helper\.php$/', $file)) { continue; }
+    check(basename($file) . ' clears the login of what it changes', preg_match($clears, $text) === 1);
 }
 
 echo $failed ? "$failed FAILED\n" : "all passed\n";

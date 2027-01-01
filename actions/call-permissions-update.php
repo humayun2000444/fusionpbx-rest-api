@@ -108,11 +108,18 @@ function do_action($body) {
     exec("fs_cli -x " . escapeshellarg("reloadxml") . " 2>/dev/null");
 
     // Get extension number and domain to flush registration
-    $ext_sql = "SELECT e.extension, d.domain_name FROM v_extensions e JOIN v_domains d ON e.domain_uuid = d.domain_uuid WHERE e.extension_uuid = :extension_uuid";
+    $ext_sql = "SELECT e.extension, e.number_alias, e.user_context, d.domain_name FROM v_extensions e JOIN v_domains d ON e.domain_uuid = d.domain_uuid WHERE e.extension_uuid = :extension_uuid";
     $ext_row = $database->select($ext_sql, array("extension_uuid" => $extension_uuid), "row");
     if (!empty($ext_row)) {
         $ext = $ext_row['extension'];
         $domain = $ext_row['domain_name'];
+        // As the extension page does. The files are gone already, but only FusionPBX's class tells other servers, and RouteSphere, that
+        // this extension has changed.
+        $context = $ext_row['user_context'] ?: $domain;
+        $cache = new cache;
+        foreach (array($ext, $ext_row['number_alias']) as $user) {
+            if (rest_is_extension($user) && rest_is_context($context)) { $cache->delete("directory:" . $user . "@" . $context); }
+        }
         // Both come from the database, not from this request, but they were
         // pasted into a shell command unquoted: an extension or domain stored
         // with a quote or ; in it ran as a shell command here. Check them and
