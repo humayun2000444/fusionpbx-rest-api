@@ -10,7 +10,7 @@ function do_action($body) {
     $database = new database;
 
     // Verify it exists
-    $sql_check = "SELECT d.dialplan_name, d.dialplan_number, dom.domain_name
+    $sql_check = "SELECT d.dialplan_name, d.dialplan_number, d.dialplan_context, dom.domain_name
                   FROM v_dialplans d
                   LEFT JOIN v_domains dom ON d.domain_uuid = dom.domain_uuid
                   WHERE d.dialplan_uuid = :dialplan_uuid
@@ -30,6 +30,14 @@ function do_action($body) {
     // Delete dialplan
     $sql_delete = "DELETE FROM v_dialplans WHERE dialplan_uuid = :dialplan_uuid";
     $database->execute($sql_delete, array("dialplan_uuid" => $dialplan_uuid));
+
+    // FreeSWITCH gets FusionPBX's cached text of the context, which never expires: until it is
+    // cleared, the deleted time condition goes on taking calls. The GUI clears it too
+    // (app/time_conditions/resources/classes/time_conditions.php).
+    if (class_exists('cache')) {
+        $cache = new cache;
+        $cache->delete("dialplan:" . $existing['dialplan_context']);
+    }
 
     // Reload dialplan
     require_once "resources/switch.php";
