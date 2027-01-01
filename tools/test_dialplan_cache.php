@@ -69,5 +69,47 @@ foreach (glob("$root/actions/*.php") as $file) {
     check(basename($file) . ' clears the login of what it changes', preg_match($clears, $text) === 1);
 }
 
+// An IVR menu inside another one: FreeSWITCH gets both in one text, which belongs to the outer one. 3 is inside 2, and 2 inside 1.
+function uuid() { return '00000000-0000-4000-8000-00000000000f'; }
+class database {
+    static $inside = array();
+    function execute($sql, $parameters = array()) {
+        if (strpos($sql, 'UPDATE v_ivr_menus SET ivr_menu_parent_uuid') === 0 && $parameters['domain_uuid'] === uuid()) {
+            self::$inside[$parameters['child_uuid']] = $parameters['parent_uuid'];
+        }
+        return true;
+    }
+    function select($sql, $parameters = array(), $type = 'all') {
+        if (strpos($sql, 'SELECT ivr_menu_parent_uuid') === 0) { return array('ivr_menu_parent_uuid' => self::$inside[$parameters['u']] ?? null); }
+        if (strpos($sql, 'FROM v_ivr_menus m') !== false) {
+            return array('domain_uuid' => uuid(), 'domain_name' => 'shop.example.com', 'dialplan_uuid' => uuid(), 'ivr_menu_name' => 'a menu', 'ivr_menu_extension' => '700')
+                + array_fill_keys(array('ivr_menu_greet_long', 'ivr_menu_greet_short', 'ivr_menu_invalid_sound', 'ivr_menu_exit_sound', 'ivr_menu_timeout', 'ivr_menu_exit_app',
+                    'ivr_menu_exit_data', 'ivr_menu_direct_dial', 'ivr_menu_ringback', 'ivr_menu_cid_prefix', 'ivr_menu_enabled', 'ivr_menu_description', 'ivr_menu_confirm_attempts',
+                    'ivr_menu_inter_digit_timeout', 'ivr_menu_max_failures', 'ivr_menu_max_timeouts', 'ivr_menu_digit_len', 'ivr_menu_language', 'ivr_menu_dialect', 'ivr_menu_voice'), '');
+        }
+        return null;
+    }
+}
+require_once "$root/actions/ivr-update.php";
+list($one, $two, $three) = array_map(function ($n) { return "00000000-0000-4000-8000-00000000000$n"; }, array(1, 2, 3));
+function texts_cleared_by_a_change_of($menu, $options = null) {
+    cache::$cleared = array();
+    $answer = do_action((object) array_filter(array('ivr_menu_uuid' => $menu, 'description' => 'changed', 'options' => $options)));
+    $of_menus = array_filter(cache::$cleared, function ($key) { return strpos($key, 'configuration:ivr.conf:') === 0; });
+    sort($of_menus);
+    return empty($answer['success']) ? json_encode($answer) : array_map(function ($key) { return substr($key, strlen('configuration:ivr.conf:')); }, $of_menus);
+}
+database::$inside = array($three => strtoupper($two), $two => $one);
+check('a change of a menu inside others clears the text of each menu around it', texts_cleared_by_a_change_of($three) === array($one, $two, $three));
+check('a change of the outer menu clears only its own text', texts_cleared_by_a_change_of($one) === array($one));
+check('a key that leads to a menu inside clears the text of that one too', texts_cleared_by_a_change_of($two, array(array('digits' => '0', 'action' => 'menu-sub', 'param' => $three))) === array($one, $two, $three));
+database::$inside = array();
+texts_cleared_by_a_change_of($one, array(array('digits' => '0', 'action' => 'menu-sub', 'param' => $two)));
+check('a key that leads to another menu puts that one inside', database::$inside === array($two => $one));
+database::$inside = array($three => $two, $two => $one);
+check('a menu around this one is not put inside it', ivr_sync_submenu_parents(new database, $three, uuid(), array(array('action' => 'menu-sub', 'param' => $one))) === array());
+database::$inside = array($one => $two, $two => $one);
+check('two menus that are inside each other do no harm', texts_cleared_by_a_change_of($one) === array($one, $one, $two));
+
 echo $failed ? "$failed FAILED\n" : "all passed\n";
 exit($failed ? 1 : 0);
