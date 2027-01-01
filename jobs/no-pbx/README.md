@@ -129,6 +129,11 @@ The legs RouteSphere bridges out are b-legs, which mod_xml_cdr does not log (`lo
 FusionPBX extension and RouteSphere keeps the extension's own CDR in its domain, which is correct. When the bridge
 target is FusionPBX itself (the testbed's echo test) the far end arrives as a normal inbound call and is recorded.
 
+**A call that comes in for FusionPBX** is the exception. RouteSphere takes it at its door and then hands the same leg to
+FusionPBX's dialplan. From there on it is the customer's incoming call, and it belongs into the call history. So RouteSphere
+has to take the mark off first: `unset:process_cdr^transfer:<number> XML public`. Without that FusionPBX has no record of any
+incoming call, answered or missed. A call that RouteSphere refuses keeps the mark.
+
 ## Rollback
 
     jobs/no-pbx/rollback.sh              # profile stopped and removed now; wrapper stays until the next restart

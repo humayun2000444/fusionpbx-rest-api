@@ -11,7 +11,10 @@
  *   php dialplan.php remove <domain>           take it out
  *
  * The features: outside (a phone calls an outside number), extension (somebody calls an extension: its forwards, follow me, the
- * ringing, and what comes after it).
+ * ringing, and what comes after it), incoming (a call comes to one of the domain's incoming numbers), time (a time condition).
+ *
+ * A call to an incoming number runs in the context "public" first, which all domains share. So "incoming" needs the row there too, once for
+ * the whole server: "public" in the place of the domain. Only the numbers of domains that allow "incoming" ask; the others do not notice it.
  *
  * Written the way FusionPBX stores a dialplan: one v_dialplans row whose dialplan_xml FreeSWITCH runs, and the
  * v_dialplan_details rows from which the GUI builds that same XML, so saving it in Dialplan Manager changes nothing.
@@ -41,27 +44,35 @@ const RSF_APP_UUID = '5f0c1a7e-93d4-4b1c-8a52-6e2d7c40b911';
 const RSF_NAME = 'RouteSphere-first';
 const RSF_ORDER = 11;
 const RSF_DESCRIPTION = 'Every step of a call asks RouteSphere first and waits up to 2 seconds. Without an answer, or with RouteSphere stopped, FusionPBX goes on alone.';
+/** The context of the incoming numbers. */
+const RSF_PUBLIC = 'public';
+const RSF_PUBLIC_DESCRIPTION = 'A call to an incoming number asks RouteSphere first, when RouteSphere may do that in the domain of the number. Without an answer, or with RouteSphere stopped, FusionPBX goes on alone.';
 /** RouteSphere writes FreeSWITCH's time here every 5 seconds (mod_hash). An older one = RouteSphere is not there: do not ask. */
 const RSF_HEARTBEAT = 'routesphere/alive';
 const RSF_HEARTBEAT_SECONDS = 15;
+/** And here the incoming numbers that ask, each between two commas. */
+const RSF_NUMBERS = 'routesphere/numbers';
 const RSF_WAIT_MS = 2000;
 /** What RouteSphere can do itself. The row's question carries the ones that it may do in this domain. */
-const RSF_FEATURES = array('outside', 'extension');
+const RSF_FEATURES = array('outside', 'extension', 'incoming', 'time');
 
 /**
  * The detail rows, in the GUI's terms: tag, type (field / application), data (expression / data), order, inline.
  * The first event is sent while FreeSWITCH still goes through the rows, so it shows the call as the rows after this one find it.
  */
-function rsf_details($does) {
-    return array(
+function rsf_details($name, $does) {
+    // \Q...\E: the + of a number is no sign of the pattern. No brackets in a pattern: they would set DP_MATCH on the call
+    $is_one_that_asks = $name === RSF_PUBLIC ? array(array('condition', '${hash(select/' . RSF_NUMBERS . ')}', ',\Q${destination_number}\E,', 22, null)) : array();
+    return array_merge(array(
         array('condition', '${expr(below(${strepoch()}-${hash(select/' . RSF_HEARTBEAT . ')},' . RSF_HEARTBEAT_SECONDS . '))}', '^1$', 10, null),
-        array('condition', 'destination_number', '^[0-9*#+]{1,40}$', 20, null),     // no brackets: they would set DP_MATCH on the call
+        array('condition', 'destination_number', '^[0-9*#+]{1,40}$', 20, null)),
+        $is_one_that_asks, array(
         array('action', 'event', 'Event-Name=CUSTOM,Event-Subclass=routesphere::start', 25, 'true'),
         array('action', 'set', 'rs_ask=${create_uuid()}', 30, null),
         array('action', 'event', 'Event-Name=CUSTOM,Event-Subclass=routesphere::call' . ($does ? ',RouteSphere-Does=' . implode(' ', $does) : ''), 40, null),
         array('action', 'sleep', (string) RSF_WAIT_MS, 50, null),
         array('action', 'unset', 'rs_ask', 60, null),
-    );
+    ));
 }
 
 /** the features that a row's text names, in the order of the list above */
@@ -70,11 +81,18 @@ function rsf_does($xml) {
     return array_values(array_intersect(RSF_FEATURES, explode(' ', isset($found[1]) ? $found[1] : '')));
 }
 
-/** the XML the GUI's dialplan class builds from those rows: a condition with no action of its own is closed at once */
-function rsf_xml($dialplan_uuid, $does) {
+/**
+ * the XML the GUI's dialplan class builds from those rows: a condition with no action of its own is closed at once, and in the context "public"
+ * an action of the class itself comes before all others
+ */
+function rsf_xml($name, $dialplan_uuid, $does) {
     $x = '<extension name="' . RSF_NAME . '" continue="true" uuid="' . $dialplan_uuid . '">' . "\n";
-    $rows = rsf_details($does);
+    $rows = rsf_details($name, $does);
+    $first_action = array_search('action', array_column($rows, 0), true);
     foreach ($rows as $i => $row) {
+        if ($i === $first_action && $name === RSF_PUBLIC) {
+            $x .= "\t\t" . '<action application="export" data="call_direction=inbound" inline="true"/>' . "\n";
+        }
         list($tag, $type, $data, , $inline) = $row;
         $type = htmlspecialchars($type);
         $data = htmlspecialchars($data);
@@ -85,49 +103,63 @@ function rsf_xml($dialplan_uuid, $does) {
             $x .= "\t\t<action application=\"$type\" data=\"$data\"" . ($inline === 'true' ? ' inline="true"' : '') . "/>\n";
         }
     }
-    return $x . "\t</condition>\n</extension>\n";
+    return $x . "\t</condition>\n</extension>";
 }
 
+/** null = FusionPBX has no such domain. "public" is none: it belongs to all of them */
 function rsf_domain($database, $name) {
+    if ($name === RSF_PUBLIC) { return array('domain_uuid' => null, 'domain_name' => RSF_PUBLIC); }
     $row = $database->select("select domain_uuid, domain_name from v_domains where domain_name = :n", array('n' => $name), 'row');
     return $row ?: null;
 }
 
-function rsf_rows($database, $domain_uuid = null) {
-    $sql = "select p.dialplan_uuid, p.dialplan_order, p.dialplan_enabled, p.dialplan_xml, d.domain_name from v_dialplans p "
-         . "join v_domains d on d.domain_uuid = p.domain_uuid where (p.app_uuid = :a or p.dialplan_name = :n)";
+/** the rows of all domains, "public" first, or of this one */
+function rsf_rows($database, $name = null) {
+    $sql = "select * from (select p.dialplan_uuid, p.dialplan_order, p.dialplan_enabled, p.dialplan_xml, coalesce(d.domain_name, '" . RSF_PUBLIC . "') as domain_name "
+         . "from v_dialplans p left join v_domains d on d.domain_uuid = p.domain_uuid where p.app_uuid = :a or p.dialplan_name = :n) r";
     $parameters = array('a' => RSF_APP_UUID, 'n' => RSF_NAME);
-    if ($domain_uuid) {
-        $sql .= " and p.domain_uuid = :d";
-        $parameters['d'] = $domain_uuid;
+    if ($name) {
+        $sql .= " where domain_name = :d";
+        $parameters['d'] = $name;
     }
-    return $database->select($sql . " order by d.domain_name", $parameters, 'all') ?: array();
+    return $database->select($sql . " order by domain_name <> '" . RSF_PUBLIC . "', domain_name", $parameters, 'all') ?: array();
 }
 
 /** 'ours', 'older' (the first version of this job wrote it: without the first event), or 'other' (somebody has changed it) */
 function rsf_state($row) {
     $uuid = $row['dialplan_uuid'];
-    if ($row['dialplan_xml'] === rsf_xml($uuid, rsf_does($row['dialplan_xml']))) { return 'ours'; }
-    $first_version = preg_replace('/^.*routesphere::start.*\n/m', '', rsf_xml($uuid, array()));
-    return $row['dialplan_xml'] === $first_version ? 'older' : 'other';
+    $name = $row['domain_name'];
+    $xml = rtrim($row['dialplan_xml']);     // earlier versions of this job left a line break at the end
+    if ($xml === rsf_xml($name, $uuid, rsf_does($xml))) { return 'ours'; }
+    $first_version = preg_replace('/^.*routesphere::start.*\n/m', '', rsf_xml($name, $uuid, array()));
+    return $xml === $first_version ? 'older' : 'other';
 }
 
 function rsf_describe($row) {
     $does = rsf_does($row['dialplan_xml']);
+    $says = $row['domain_name'] === RSF_PUBLIC ? 'incoming numbers of the domains that allow it ask' : 'RouteSphere does: ' . ($does ? implode(', ', $does) : 'nothing');
     $remarks = array('ours' => '', 'older' => '  (an older version of the row; "on" and "does" renew it)', 'other' => '  (DIFFERS from what this job writes)');
     return ($row['dialplan_enabled'] === 'true' ? 'ON ' : 'off') . "  " . $row['domain_name'] . "  " . $row['dialplan_uuid']
-        . "  order " . $row['dialplan_order'] . "  RouteSphere does: " . ($does ? implode(', ', $does) : 'nothing') . $remarks[rsf_state($row)];
+        . "  order " . $row['dialplan_order'] . "  " . $says . $remarks[rsf_state($row)];
 }
 
-function rsf_flush($domain_name) {
+/**
+ * FusionPBX can keep the texts of the context "public" one by one, each with its number in the name. The star stands for all of them. It does
+ * so for files, FusionPBX's usual cache; memcache knows no star, so there everything goes.
+ */
+function rsf_flush($database, $name) {
     $cache = new cache;
-    $cache->delete("dialplan:" . $domain_name);
+    $method = $database->select("select default_setting_value from v_default_settings where default_setting_category = 'cache' "
+        . "and default_setting_subcategory = 'method' and default_setting_enabled::text = 'true'", null, 'column');
+    if ($name !== RSF_PUBLIC) { $cache->delete("dialplan:" . $name); }
+    elseif ($method === 'memcache') { $cache->flush(); }
+    else { $cache->delete("dialplan:" . RSF_PUBLIC . "*"); }
 }
 
 /** the rows that the GUI shows; false = they could not be written, and none was left behind */
 function rsf_write_details($database, $domain, $uuid, $does) {
     $new = array();
-    foreach (rsf_details($does) as $detail) {
+    foreach (rsf_details($domain['domain_name'], $does) as $detail) {
         list($tag, $type, $data, $order, $inline) = $detail;
         $new[] = uuid();
         $written = $database->execute(
@@ -153,7 +185,7 @@ function rsf_rewrite($database, $domain, $uuid, $does) {
         'dialplan_detail_uuid');
     if (!rsf_write_details($database, $domain, $uuid, $does)) { return false; }
     $database->execute("update v_dialplans set dialplan_xml = :x, update_date = now() where dialplan_uuid = :u",
-        array('x' => rsf_xml($uuid, $does), 'u' => $uuid));
+        array('x' => rsf_xml($domain['domain_name'], $uuid, $does), 'u' => $uuid));
     rsf_delete_details($database, $old);
     return true;
 }
@@ -167,7 +199,8 @@ function rsf_create($database, $domain) {
         . "dialplan_destination, dialplan_continue, dialplan_xml, dialplan_order, dialplan_enabled, dialplan_description, insert_date, update_date) "
         . "values (:u, :d, :a, null, :c, :n, null, null, 'true', :x, :o, 'true', :desc, now(), now())",
         array('u' => $uuid, 'd' => $domain['domain_uuid'], 'a' => RSF_APP_UUID, 'c' => $domain['domain_name'], 'n' => RSF_NAME,
-              'x' => rsf_xml($uuid, array()), 'o' => RSF_ORDER, 'desc' => RSF_DESCRIPTION));
+              'x' => rsf_xml($domain['domain_name'], $uuid, array()), 'o' => RSF_ORDER,
+              'desc' => $domain['domain_name'] === RSF_PUBLIC ? RSF_PUBLIC_DESCRIPTION : RSF_DESCRIPTION));
     if ($written === false) { rsf_delete($database, $uuid); return null; }
     return $uuid;
 }
@@ -199,25 +232,28 @@ if ($command === 'show') {
     $beat = $esl ? trim((string) event_socket::api('hash select/' . RSF_HEARTBEAT)) : '';
     echo ctype_digit($beat) ? "heartbeat: " . (time() - intval($beat)) . " s old (calls ask RouteSphere up to " . RSF_HEARTBEAT_SECONDS . " s)\n"
                             : "heartbeat: none, no call asks RouteSphere\n";
+    $numbers = $esl ? trim((string) event_socket::api('hash select/' . RSF_NUMBERS)) : '';
+    echo "incoming numbers that ask: " . (ctype_digit($beat) && preg_match('/^,([0-9*#+,]+),$/', $numbers, $found) ? str_replace(',', ', ', $found[1]) : 'none') . "\n";
     exit(0);
 }
 
 $does = $command === 'does' ? array_slice($argv, 3) : array();
 if (!in_array($command, array('plan', 'on', 'off', 'does', 'remove'), true) || !isset($argv[2]) || array_diff($does, RSF_FEATURES)) {
     fwrite(STDERR, "usage: php " . basename(__FILE__) . " show | plan <domain> | on <domain> | off <domain> | does <domain> [" . implode('] [', RSF_FEATURES)
-        . "] | remove <domain>\n");
+        . "] | remove <domain>\n       <domain> can be \"" . RSF_PUBLIC . "\": the incoming numbers of all domains\n");
     exit(2);
 }
+if ($command === 'does' && $argv[2] === RSF_PUBLIC) { rsf_stop("what RouteSphere may do with an incoming number stands in the row of the number's domain: does <domain> ... incoming"); }
 
 $domain = rsf_domain($database, $argv[2]);
 if (!$domain) { rsf_stop("FusionPBX has no domain " . $argv[2]); }
-$rows = rsf_rows($database, $domain['domain_uuid']);
+$rows = rsf_rows($database, $domain['domain_name']);
 if (count($rows) > 1) { rsf_stop("ABORT: the domain has more than one such row, look at them in Dialplan Manager:\n" . implode("\n", array_map('rsf_describe', $rows))); }
 $row = $rows ? $rows[0] : null;
 $state = $row ? rsf_state($row) : 'absent';
 
 if ($command === 'plan') {
-    echo $row ? rsf_describe($row) . "\n" : "absent; \"on\" adds to " . $domain['domain_name'] . " at order " . RSF_ORDER . ":\n\n" . rsf_xml(uuid(), array());
+    echo $row ? rsf_describe($row) . "\n" : "absent; \"on\" adds to " . $domain['domain_name'] . " at order " . RSF_ORDER . ":\n\n" . rsf_xml($domain['domain_name'], uuid(), array()) . "\n";
     exit(0);
 }
 if (($command === 'on' || $command === 'does') && $state === 'other') {
@@ -240,13 +276,17 @@ if ($command === 'remove') {
     if (!$row) { echo "the domain does not have the row\n"; exit(0); }
     rsf_delete($database, $row['dialplan_uuid']);
 }
-rsf_flush($domain['domain_name']);
+rsf_flush($database, $domain['domain_name']);
 
 // read it back: a delete or update through a connection pool can be lost without an error
-$after = rsf_rows($database, $domain['domain_uuid']);
+$after = rsf_rows($database, $domain['domain_name']);
 $enabled = array('on' => 'true', 'off' => 'false', 'does' => $row ? $row['dialplan_enabled'] : null);
 $expected = $command === 'remove' ? count($after) === 0
           : count($after) === 1 && $after[0]['dialplan_enabled'] === $enabled[$command]
             && ($command === 'off' || rsf_state($after[0]) === 'ours') && ($command !== 'does' || !array_diff($does, rsf_does($after[0]['dialplan_xml'])));
 if (!$expected) { rsf_stop("ABORT: read back, and the change is not there"); }
-echo ($after ? rsf_describe($after[0]) : "removed from " . $domain['domain_name']) . "\ndialplan cache of the domain cleared\n";
+echo ($after ? rsf_describe($after[0]) : "removed from " . $domain['domain_name']) . "\ndialplan cache of " . $domain['domain_name'] . " cleared\n";
+if ($command === 'does' && in_array('incoming', $does, true) && !array_filter(rsf_rows($database, RSF_PUBLIC), function ($row) { return $row['dialplan_enabled'] === 'true'; })) {
+    echo "NOTE: calls to incoming numbers do not ask yet. That needs the row in \"" . RSF_PUBLIC . "\", once for the whole server: php " . basename(__FILE__) . " on " . RSF_PUBLIC . "\n";
+}
+

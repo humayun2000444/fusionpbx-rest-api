@@ -2,7 +2,8 @@
 
 One FreeSWITCH serves both FusionPBX and RouteSphere. This job puts one row into the dialplan of one domain. With it, every step
 of a call in that domain (the number that was dialled, then what an IVR option, a ring group, a forward or a transfer leads to)
-first asks RouteSphere: "who does this?"
+first asks RouteSphere: "who does this?" Calls to the domain's incoming numbers can ask too; that needs one more row, see "Incoming
+numbers".
 
 - **RouteSphere says "FusionPBX does it":** the call runs on through the domain's other rows. Nothing in the call was changed.
 - **RouteSphere does it itself:** it gives the leg its own list of steps. It does so only for what the row allows, see "Features" and
@@ -41,16 +42,37 @@ first asks RouteSphere: "who does this?"
 - The number pattern has no brackets on purpose. With them FreeSWITCH would set the variable `DP_MATCH` on the call.
 - Names that are no number (`dx`, `cf`, `is_transfer` and so on) do not match. They stay with FusionPBX.
 
+## Incoming numbers: the row in `public`
+
+A call to an incoming number starts in the context `public`. All domains share it, so the row stands there once, for the whole server:
+
+    php dialplan.php on public
+
+It is the same row with one condition more, so that only some numbers ask:
+
+    <condition field="${hash(select/routesphere/numbers)}" expression=",\Q${destination_number}\E,"/>
+
+- RouteSphere writes these numbers into FreeSWITCH's memory, together with its heartbeat. They are the numbers of the domains whose own
+  row is on and allows `incoming`, each between two commas.
+- Every other number runs as without this row. When no domain allows `incoming`, the list is empty and nobody asks.
+- What RouteSphere may do stands in the row of the number's domain. So the question here carries no `RouteSphere-Does`.
+- FusionPBX begins every row of this context with `export call_direction=inbound`, also this one. A call gets the same value once more,
+  which changes nothing.
+- FreeSWITCH writes each condition and its value into its log when the log level is `debug`. Here that is the whole list, for each
+  incoming call. Keep that in mind on a server with many numbers.
+
 ## Use
 
 Run it as root on the FusionPBX server, from any folder:
 
-    php dialplan.php show               # which domains have the row, and how old the heartbeat is
+    php dialplan.php show               # which domains have the row, how old the heartbeat is, and the numbers that ask
     php dialplan.php plan  <domain>     # what "on" would write; changes nothing
     php dialplan.php on    <domain>     # make the row if needed, and switch it on
     php dialplan.php off   <domain>     # FusionPBX runs the domain's calls alone again
-    php dialplan.php does  <domain> outside extension   # what RouteSphere may do itself; without a feature: nothing
+    php dialplan.php does  <domain> outside extension incoming time   # what RouteSphere may do itself; without a feature: nothing
     php dialplan.php remove <domain>    # take the row out
+
+For the incoming numbers, write `public` in the place of the domain (`on`, `off`, `plan`, `remove`).
 
 `on`, `off` and `does` count for the next step of every call, without a restart. Calls that are up are not touched. The row is an
 ordinary dialplan of the domain, so it can also be switched in Dialplan Manager. A new row allows nothing: RouteSphere only writes into
@@ -69,6 +91,13 @@ older version of this job wrote.
   the domain's rows have for this call, so every setting on FusionPBX's pages counts as before. What is new comes after the ringing, see
   below. The scripts for follow me and the voicemail are FusionPBX's, as before. With FusionPBX stays a leg that FreeSWITCH made inside
   itself (`loopback`, for example for a ring group's member that is an outside number).
+
+- **`incoming`:** somebody calls one of the domain's incoming numbers. RouteSphere gives the leg the steps that FusionPBX has for the number
+  (record the call, the tone while it rings, where it goes). This also needs the row in `public`.
+
+- **`time`:** the call comes to a time condition. RouteSphere looks at FreeSWITCH's clock and gives the leg the steps of the group that
+  counts now. It knows the day and the time in all forms that FusionPBX's page writes. A time zone on the call and a condition that
+  FreeSWITCH itself cannot read stay with FusionPBX.
 
 ## When RouteSphere does it
 
