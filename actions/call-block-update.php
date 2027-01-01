@@ -105,8 +105,13 @@ function do_action($body) {
     );
 
     foreach ($field_mappings as $input_field => $db_field) {
-        if (isset($body->$input_field)) {
-            $value = $body->$input_field;
+        // The extension sent empty, as null or "", makes the block count for the
+        // whole domain again. isset() is false for the null the portal sends, so
+        // the block stayed on the one extension.
+        $clear = $db_field === 'extension_uuid' && property_exists($body, $input_field)
+            && ($body->$input_field === null || $body->$input_field === '');
+        if ($clear || isset($body->$input_field)) {
+            $value = $clear ? null : $body->$input_field;
 
             // Normalize enabled value
             if ($db_field === 'call_block_enabled') {
