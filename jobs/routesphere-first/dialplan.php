@@ -82,18 +82,31 @@ function rsf_wanted($does) {
 }
 
 /**
- * The detail rows, in the GUI's terms: tag, type (field / application), data (expression / data), order, inline.
+ * The detail rows, in the GUI's terms: tag, type (field / application), data (expression / data), order, inline. The group is 1, and 0 for an order below 10.
  * The first event is sent while FreeSWITCH still goes through the rows, so it shows the call as the rows after this one find it. A row that
  * stands before all others has none: FreeSWITCH stops at it. When RouteSphere leaves the step to FusionPBX, the call goes through all rows after all,
  * and rs_left tells both rows that it has asked already. A transfer makes a new step with a time of its own, which asks again.
+ *
+ * FusionPBX's list then runs inside the last step of the first row. For such an inner list FreeSWITCH works with a copy of the caller's data, and it throws away
+ * what is changed in it: when somebody picks the call up, the record of that phone would name the wrong caller. An inner list that ends takes the copy
+ * away. So the second row puts the smallest one there is at the beginning, and everything after it works with the call's own data. In the first row that step
+ * would end the search: for FreeSWITCH an anti-action is a match, too.
+ *
+ * And FreeSWITCH drops an inner list when the sound of a call goes past it ("SIP Bypass Media" of an extension), so nothing that comes after the ringing would
+ * run. The first row leaves these calls to the second one, which comes after the search: there FusionPBX's list is the call's own. rsf_unfit looks at the rows
+ * that want the same.
  */
 function rsf_details($name, $does) {
     $before_all = in_array(RSF_BEFORE_ALL, $does, true);
+    $has_not_asked = array('condition', '${expr(equal(0${rs_left},${profile_created_time}))}', '^0$');
     $nobody_answered = 'rs_silent=${expr(above(${strmicroepoch()}-${rs_since},' . RSF_NOBODY_ANSWERED_MS . '000))}';
     return array_values(array_filter(array(
+        $name === RSF_PUBLIC || $before_all ? null : array_merge($has_not_asked, array(5, null)),
+        $name === RSF_PUBLIC || $before_all ? null : array('anti-action', 'execute_extension', 'eval inline', 6, null),
         array('condition', '${expr(below(${strepoch()}-${hash(select/' . RSF_HEARTBEAT . ')},' . RSF_HEARTBEAT_SECONDS . '))}', '^1$', 10, null),
         array('condition', '${rs_silent}', '^0?$', 15, null),
-        $name === RSF_PUBLIC ? null : array('condition', '${expr(equal(0${rs_left},${profile_created_time}))}', '^0$', 17, null),
+        $before_all ? array('condition', '${bypass_media}${bypass_media_after_bridge}${exec_after_bridge_app}', '^$', 16, null) : null,
+        $before_all ? array_merge($has_not_asked, array(17, null)) : null,
         // the leg came in, and nobody has joined it with another one (uuid_bridge writes that variable)
         $before_all ? array('condition', '${direction}${original_destination_number}', '^inbound$', 18, null) : null,
         // \Q...\E: the + of a number is no sign of the pattern. No brackets in a pattern: they would set DP_MATCH on the call
@@ -131,6 +144,7 @@ function rsf_xml($name, $dialplan_uuid, $does) {
     $x = '<extension name="' . RSF_NAME . '" continue="' . rsf_continue($does) . '" uuid="' . $dialplan_uuid . '">' . "\n";
     $rows = rsf_details($name, $does);
     $first_action = array_search('action', array_column($rows, 0), true);
+    $is_open = false;
     foreach ($rows as $i => $row) {
         if ($i === $first_action && $name === RSF_PUBLIC) {
             $x .= "\t\t" . '<action application="export" data="call_direction=inbound" inline="true"/>' . "\n";
@@ -139,10 +153,11 @@ function rsf_xml($name, $dialplan_uuid, $does) {
         $type = htmlspecialchars($type);
         $data = htmlspecialchars($data);
         if ($tag === 'condition') {
-            $has_actions = isset($rows[$i + 1]) && $rows[$i + 1][0] === 'action';
-            $x .= "\t<condition field=\"$type\" expression=\"$data\"" . ($has_actions ? '>' : '/>') . "\n";
+            $x .= $is_open ? "\t</condition>\n" : '';
+            $is_open = isset($rows[$i + 1]) && $rows[$i + 1][0] !== 'condition';
+            $x .= "\t<condition field=\"$type\" expression=\"$data\"" . ($is_open ? '>' : '/>') . "\n";
         } else {
-            $x .= "\t\t<action application=\"$type\" data=\"$data\"" . ($inline === 'true' ? ' inline="true"' : '') . "/>\n";
+            $x .= "\t\t<$tag application=\"$type\" data=\"$data\"" . ($inline === 'true' ? ' inline="true"' : '') . "/>\n";
         }
     }
     return $x . "\t</condition>\n</extension>";
@@ -171,6 +186,22 @@ function rsf_rows($database, $name = null) {
 function rsf_is_ours($row) {
     $does = rsf_does($row['dialplan_xml']);
     return intval($row['dialplan_order']) === rsf_order($does) && $row['dialplan_xml'] === rsf_xml($row['domain_name'], $row['dialplan_uuid'], $does);
+}
+
+/**
+ * The names of the switched-on rows that a domain with "first" must not have, its own and those of all domains. With "first" FusionPBX's list runs inside a step of
+ * our row. Such an inner list ends when the sound goes past FreeSWITCH, or when somebody hands the call on to another phone. That makes a difference for a row
+ * that sets one of these two values, and for a row that goes on after the conversation. FusionPBX's own rows hang up then.
+ */
+function rsf_unfit($database, $domain) {
+    $rows = $database->select("select app_uuid, dialplan_name, dialplan_xml from v_dialplans where (domain_uuid = :d or domain_uuid is null) "
+        . "and dialplan_enabled = 'true' and dialplan_context <> '" . RSF_PUBLIC . "' order by dialplan_order, dialplan_name", array('d' => $domain['domain_uuid']), 'all') ?: array();
+    $unfit = array_filter($rows, function ($row) {
+        $last_bridge = strrpos($row['dialplan_xml'], 'application="bridge"');
+        $goes_on = $last_bridge !== false && strpos($row['dialplan_xml'], '<action ', $last_bridge) !== false && strpos($row['dialplan_xml'], 'hangup_after_bridge=true') === false;
+        return $row['app_uuid'] !== RSF_APP_UUID && ($goes_on || preg_match('/bypass_media|exec_after_bridge/', $row['dialplan_xml']));
+    });
+    return array_values(array_unique(array_column($unfit, 'dialplan_name')));
 }
 
 /** the words of the domain's rows together, in the order of the list above */
@@ -215,9 +246,9 @@ function rsf_write_details($database, $domain, $uuid, $does) {
         $written = $database->execute(
             "insert into v_dialplan_details (domain_uuid, dialplan_uuid, dialplan_detail_uuid, dialplan_detail_tag, dialplan_detail_type, "
             . "dialplan_detail_data, dialplan_detail_inline, dialplan_detail_group, dialplan_detail_order, dialplan_detail_enabled, insert_date) "
-            . "values (:d, :u, :du, :tag, :type, :data, :inline, 0, :ord, true, now())",
+            . "values (:d, :u, :du, :tag, :type, :data, :inline, :group, :ord, true, now())",
             array('d' => $domain['domain_uuid'], 'u' => $uuid, 'du' => end($new), 'tag' => $tag, 'type' => $type, 'data' => $data,
-                  'inline' => $inline, 'ord' => $order));
+                  'inline' => $inline, 'group' => $order < 10 ? 0 : 1, 'ord' => $order));
         if ($written === false) { rsf_delete_details($database, $new); return false; }
     }
     return true;
@@ -305,6 +336,10 @@ $database = new database;
 if ($command === 'show') {
     $rows = rsf_rows($database);
     echo ($rows ? rsf_describe($rows) : "no domain has the row") . "\n";
+    foreach ($rows as $row) {
+        $unfit = intval($row['dialplan_order']) === RSF_ORDER_BEFORE_ALL ? rsf_unfit($database, rsf_domain($database, $row['domain_name'])) : array();
+        if ($unfit) { echo "NOTE: " . $row['domain_name'] . " has rows that do not fit with the word \"" . RSF_BEFORE_ALL . "\", see README.md: " . implode(', ', $unfit) . "\n"; }
+    }
     $esl = event_socket::create();
     $beat = $esl ? trim((string) event_socket::api('hash select/' . RSF_HEARTBEAT)) : '';
     echo ctype_digit($beat) ? "heartbeat: " . (time() - intval($beat)) . " s old (calls ask RouteSphere up to " . RSF_HEARTBEAT_SECONDS . " s)\n"
@@ -346,6 +381,11 @@ if (($command === 'on' || $command === 'does') && array_filter($rows, function (
 $is_on = in_array('true', array_column($rows, 'dialplan_enabled'), true);
 $enabled = $command === 'on' || $command === 'does' && $is_on ? 'true' : 'false';
 if ($command === 'on') { $does = rsf_said($rows); }
+$unfit = in_array(RSF_BEFORE_ALL, $does, true) ? rsf_unfit($database, $domain) : array();
+if ($unfit) {
+    rsf_stop("ABORT: nothing changed. These rows do not fit with the word \"" . RSF_BEFORE_ALL . "\", see README.md: " . implode(', ', $unfit) . "\nWithout that word RouteSphere works with them: does "
+        . $domain['domain_name'] . " " . implode(' ', array_diff($does, array(RSF_BEFORE_ALL))));
+}
 $written = true;
 if ($command === 'remove') { foreach ($rows as $row) { rsf_delete($database, $row['dialplan_uuid']); } }
 elseif ($command === 'off') { foreach ($rows as $row) { rsf_switch($database, $row['dialplan_uuid'], 'false'); } }
