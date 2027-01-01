@@ -23,6 +23,7 @@ function do_action($body) {
     }
 
     // FreeSWITCH transfers the call to it, so it has to be a number
+    $number = trim((string) rest_str($number));
     if (!rest_is_dial_number($number)) {
         return rest_invalid("speedDialNumber", "digits, letters and . _ - * # + only");
     }

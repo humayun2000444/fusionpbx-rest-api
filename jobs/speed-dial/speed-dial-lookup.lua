@@ -15,6 +15,13 @@ local Database = require "resources.functions.database"
 
 local function log(level, text) freeswitch.consoleLog(level, "[speed-dial] " .. text .. "\n") end
 
+-- Nobody knows now whether the code is a speed dial. So the call ends here, and the rows after this one do not get the code either
+local function give_up(text)
+    log("ERR", text)
+    session:execute("playback", "misc/error.wav")
+    session:hangup("NORMAL_TEMPORARY_FAILURE")
+end
+
 -- The same rule as rest_is_dial_number() of the API: no space, no quote, nothing that FreeSWITCH would expand
 local function is_number(v)
     return v ~= nil and #v <= 64 and v:match("^[%w*#+][%w_.*#+-]*$") ~= nil
@@ -31,7 +38,7 @@ local domain_name = session:getVariable("domain_name") or ""
 local domain_uuid = session:getVariable("domain_uuid") or ""
 
 if not digits or domain_name == "" then
-    session:execute("playback", "misc/error.wav")
+    give_up("no code or no domain")
     return
 end
 
@@ -53,27 +60,41 @@ log("NOTICE", "Looking up " .. code .. " for ext " .. caller.number .. " referre
 
 local dbh = Database.new("system")
 if not dbh then
-    log("ERR", "Database connection failed")
-    session:execute("playback", "misc/error.wav")
+    give_up("Database connection failed")
     return
 end
 
+-- The first row that is found, or nil
+local query_failed = false
+local function first_row(sql)
+    local row
+    if not dbh:query(sql, caller, function(r) row = r; return 1 end) then query_failed = true end
+    return row
+end
+
 -- The caller's own speed dial comes first, then the one of the whole domain
-local found = dbh:first_row([[
+local found = first_row([[
     select sd.speed_dial_number, sd.speed_dial_label
     from v_speed_dials sd join v_extensions e on sd.extension_uuid = e.extension_uuid
     where sd.domain_uuid = :domain_uuid and sd.speed_dial_code = :code
     and sd.speed_dial_type = 'personal' and sd.enabled = 'true'
     and e.extension in (:number, :sip_from, :dialed)
-    limit 1]], caller)
-    or dbh:first_row([[
+    limit 1]])
+    or first_row([[
     select speed_dial_number, speed_dial_label
     from v_speed_dials
     where domain_uuid = :domain_uuid and speed_dial_code = :code
     and speed_dial_type = 'domain' and enabled = 'true' and extension_uuid is null
-    limit 1]], caller)
+    limit 1]])
 
-local destination = found and found.speed_dial_number
+if query_failed then
+    dbh:release()
+    give_up("The speed dials of domain " .. domain_name .. " could not be read")
+    return
+end
+
+-- Some were typed with a space before or after the number
+local destination = found and (found.speed_dial_number or ""):match("^%s*(.-)%s*$")
 if not found and others_follow then
     dbh:release()
     log("NOTICE", code .. " is no speed dial here, the other codes follow")
@@ -88,11 +109,11 @@ end
 local to_own_boss = false
 if destination then
     caller.destination = destination
-    to_own_boss = dbh:first_row([[
+    to_own_boss = first_row([[
         select boss_extension from v_boss_secretary
         where domain_uuid = :domain_uuid and boss_extension = :destination and enabled = 'true'
         and secretary_extension in (:number, :referred_by, :sip_from, :dialed)
-        limit 1]], caller) ~= nil
+        limit 1]]) ~= nil
 end
 
 dbh:release()

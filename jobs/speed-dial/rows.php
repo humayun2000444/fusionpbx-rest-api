@@ -52,49 +52,65 @@ function sd_write($database, $uuid, $xml, $continue) {
         array('x' => $xml, 'c' => $continue, 'u' => $uuid));
 }
 
+/** always for every domain that has the row: an earlier run may have been cut short, and on a second server the rows can come from the first one's database */
+function sd_clear_caches($rows) {
+    foreach ($rows as $row) { clear_speed_dial_cache($row['domain_name']); }
+}
+
 $command = isset($argv[1]) ? $argv[1] : '';
 $database = new database;
-
-if (strpos(build_speed_dial_xml('x', 'x'), 'others-follow') === false) {
-    sd_stop("the installed REST API still writes the older row: install this version of it first");
-}
 
 if ($command === 'rollback') {
     $file = (isset($argv[2]) ? $argv[2] : '') . '/rows.json';
     $kept = is_file($file) ? json_decode(file_get_contents($file), true) : null;
     if (!$kept) { sd_stop("usage: php rows.php rollback <the folder that apply named>"); }
+    foreach ($kept as $row) { sd_write($database, $row['dialplan_uuid'], $row['dialplan_xml'], $row['dialplan_continue']); }
+    // read it back: an update through a connection pool can be lost without an error
+    $rows = sd_rows($database);
+    sd_clear_caches($rows);
+    $now = array_column($rows, 'dialplan_xml', 'dialplan_uuid');
+    $missing = 0;
     foreach ($kept as $row) {
-        sd_write($database, $row['dialplan_uuid'], $row['dialplan_xml'], $row['dialplan_continue']);
-        clear_speed_dial_cache($row['domain_name']);
-        echo "put back  " . $row['domain_name'] . "\n";
+        $is_back = isset($now[$row['dialplan_uuid']]) && $now[$row['dialplan_uuid']] === $row['dialplan_xml'];
+        $missing += $is_back ? 0 : 1;
+        echo ($is_back ? "put back      " : "NOT put back  ") . $row['domain_name'] . "\n";
     }
-    exit(0);
+    exit($missing ? 1 : 0);
 }
 if (!in_array($command, array('plan', 'apply'), true)) { sd_stop("usage: php rows.php plan | apply | rollback <folder>"); }
+if (strpos(build_speed_dial_xml('x', 'x'), 'others-follow') === false) {
+    sd_stop("the installed REST API still writes the older row: install this version of it first");
+}
+$script = $scripts . '/speed-dial-lookup.lua';
+if ($command === 'apply' && (!is_file($script) || strpos(file_get_contents($script), 'others-follow') === false)) {
+    sd_stop("the script $script does not know the new row yet: run install.sh first");
+}
 
+$rows = sd_rows($database);
 $older = array();
-foreach (sd_rows($database) as $row) {
+foreach ($rows as $row) {
     $state = sd_state($row);
     echo str_pad($state, 9) . ($row['dialplan_enabled'] === 'true' ? 'on   ' : 'off  ') . $row['domain_name'] . ($state === 'other' ? '   somebody has changed it; it stays as it is' : '') . "\n";
     if ($state === 'older') { $older[] = $row; }
 }
 echo count($older) . " to renew\n";
-if ($command === 'plan' || !$older) { exit(0); }
-
-$script = $scripts . '/speed-dial-lookup.lua';
-if (!is_file($script) || strpos(file_get_contents($script), 'others-follow') === false) {
-    sd_stop("the script $script does not know the new row yet: run install.sh first");
+if ($command === 'plan') { exit(0); }
+if (!$older) {
+    sd_clear_caches($rows);
+    echo "the dialplan caches of these domains are cleared\n";
+    exit(0);
 }
+
 $folder = '/var/backups/fusionpbx-patches/' . date('Ymd-His') . '-speed-dial-rows';
 if (!mkdir($folder, 0700, true) || file_put_contents($folder . '/rows.json', json_encode($older, JSON_PRETTY_PRINT)) === false) {
     sd_stop("could not keep the old rows in $folder; nothing was changed");
 }
 foreach ($older as $row) {
     sd_write($database, $row['dialplan_uuid'], build_speed_dial_xml($row['dialplan_uuid'], $row['domain_name']), 'true');
-    clear_speed_dial_cache($row['domain_name']);
 }
-// read it back: an update through a connection pool can be lost without an error
+sd_clear_caches($rows);
+// read it back, as above
 $left = array_filter(sd_rows($database), function ($row) { return sd_state($row) === 'older'; });
 foreach ($left as $row) { echo "NOT renewed  " . $row['domain_name'] . "\n"; }
-echo (count($older) - count($left)) . " renewed\nrollback: sudo php " . __FILE__ . " rollback $folder\n";
+echo (count($older) - count($left)) . " renewed, and the dialplan caches are cleared\nrollback: sudo php " . __FILE__ . " rollback $folder\n";
 exit($left ? 1 : 0);
