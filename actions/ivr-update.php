@@ -497,13 +497,19 @@ function do_action($body) {
     $ivr_linked_submenus = array();
     if (isset($body->options) && is_array($body->options)) {
         $ivr_linked_submenus = ivr_sync_submenu_parents(
-            $database, $ivr_menu_uuid, $ivr_domain_uuid, $body->options);
+            $database, $ivr_menu_uuid, $domain_uuid, $body->options);
     }
 
     // Clear the cache - CRITICAL for changes to take effect immediately
     clear_ivr_cache($ivr_menu_uuid, $ivr_menu_context);
     foreach ($ivr_linked_submenus as $ivr_child_uuid) {
         clear_ivr_cache($ivr_child_uuid, $ivr_menu_context);
+    }
+    // The cached text of a menu holds the menus inside it as well. A change of an
+    // inner menu is heard only when the text of each menu around it goes too, as
+    // the GUI does it.
+    foreach (ivr_outer_menus($database, $ivr_menu_uuid) as $ivr_outer_uuid) {
+        clear_ivr_cache($ivr_outer_uuid, $ivr_menu_context);
     }
 
     return array(
@@ -514,6 +520,27 @@ function do_action($body) {
         "options_updated" => $options_updated,
         "cache_cleared" => true
     );
+}
+
+/**
+ * The menus around a menu: its parent, the parent of that one, and so on.
+ */
+function ivr_outer_menus($database, $ivr_menu_uuid) {
+    $outer = array();
+    $walk = $ivr_menu_uuid;
+    for ($i = 0; $i < 25 && !empty($walk); $i++) {
+        $row = $database->select(
+            "SELECT ivr_menu_parent_uuid FROM v_ivr_menus WHERE ivr_menu_uuid = :u",
+            array("u" => $walk), "row");
+        $walk = !empty($row['ivr_menu_parent_uuid']) ? strtolower($row['ivr_menu_parent_uuid']) : null;
+        if (!empty($walk) && in_array($walk, $outer, true)) {
+            break;      // a loop in the data
+        }
+        if (!empty($walk)) {
+            $outer[] = $walk;
+        }
+    }
+    return $outer;
 }
 
 /**
@@ -553,19 +580,9 @@ function ivr_sync_submenu_parents($database, $parent_uuid, $domain_uuid, $option
         return array();
     }
 
-    // Collect this menu's ancestors. Parenting an ancestor underneath us would
-    // close a loop, and the recursive query above has no cycle guard.
-    $ancestors = array();
-    $walk = $parent_uuid;
-    for ($i = 0; $i < 25 && !empty($walk); $i++) {
-        $row = $database->select(
-            "SELECT ivr_menu_parent_uuid FROM v_ivr_menus WHERE ivr_menu_uuid = :u",
-            array("u" => $walk), "row");
-        $walk = !empty($row['ivr_menu_parent_uuid']) ? $row['ivr_menu_parent_uuid'] : null;
-        if (!empty($walk)) {
-            $ancestors[strtolower($walk)] = true;
-        }
-    }
+    // Parenting a menu around us underneath us would close a loop, and the
+    // recursive query above has no cycle guard.
+    $ancestors = array_flip(ivr_outer_menus($database, $parent_uuid));
 
     $linked = array();
     foreach (array_keys($targets) as $child_uuid) {
