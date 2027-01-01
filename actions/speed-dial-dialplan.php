@@ -1,7 +1,11 @@
 <?php
 
 // Speed Dial dialplan generator
-// Creates a dialplan entry that matches *XX pattern and runs Lua lookup
+// Creates a dialplan entry that matches *XX pattern and runs Lua lookup (jobs/speed-dial/speed-dial-lookup.lua).
+//
+// It matches *0 to *999 and comes before FusionPBX's own codes, so that a domain can have a speed dial *01 or *22. The rows after it
+// count too (continue="true"), and the script leaves a code that is no speed dial to them. Without that, *97, *98, *78, *72 and all
+// other codes of up to three digits were dead in every domain that ever had a speed dial.
 
 define('SPEED_DIAL_APP_UUID', '5d1a1001-5d1a-4000-5d1a-000000000001');
 
@@ -16,7 +20,7 @@ function generate_speed_dial_dialplan($database, $domain_uuid, $domain_name) {
         $dialplan_uuid = $existing['dialplan_uuid'];
         $xml = build_speed_dial_xml($dialplan_uuid, $domain_name);
         $database->execute(
-            "UPDATE v_dialplans SET dialplan_xml = :xml, update_date = NOW() WHERE dialplan_uuid = :uuid",
+            "UPDATE v_dialplans SET dialplan_xml = :xml, dialplan_continue = 'true', update_date = NOW() WHERE dialplan_uuid = :uuid",
             array("xml" => $xml, "uuid" => $dialplan_uuid));
     } else {
         // Create new dialplan
@@ -29,7 +33,7 @@ function generate_speed_dial_dialplan($database, $domain_uuid, $domain_name) {
             dialplan_description, dialplan_xml, insert_date
         ) VALUES (
             :uuid, :domain, :app, 'Speed Dial', '*',
-            :context, 'false', '65', 'true',
+            :context, 'true', '65', 'true',
             'Custom speed dial lookup', :xml, NOW()
         )";
         $database->execute($sql, array(
@@ -46,9 +50,9 @@ function generate_speed_dial_dialplan($database, $domain_uuid, $domain_name) {
 }
 
 function build_speed_dial_xml($dialplan_uuid, $domain_name) {
-    $xml = '<extension name="Speed Dial" continue="false" uuid="' . $dialplan_uuid . '">' . "\n";
+    $xml = '<extension name="Speed Dial" continue="true" uuid="' . $dialplan_uuid . '">' . "\n";
     $xml .= '	<condition field="destination_number" expression="^\*(\d{1,3})$">' . "\n";
-    $xml .= '		<action application="lua" data="speed-dial-lookup.lua $1"/>' . "\n";
+    $xml .= '		<action application="lua" data="speed-dial-lookup.lua $1 others-follow"/>' . "\n";
     $xml .= '	</condition>' . "\n";
     $xml .= '</extension>';
     return $xml;
