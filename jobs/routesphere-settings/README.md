@@ -28,6 +28,10 @@ Run it as root on the server that has FusionPBX's database, from any folder:
 
 - Read the columns in the list. No password of a phone, no voicemail password, no PIN and no mail address is among them, and the
   script asks the database for that each time.
+- Of the settings on an extension's page "Extension Settings" read only the names, not the values: anybody can write anything there. RouteSphere needs to know
+  that there is one, and asks FreeSWITCH for the value when a call needs it.
+- See which transaction wrote a row (PostgreSQL's own column `xmin`), nothing about the transaction itself. By this config-manager knows which domain has changed, so
+  RouteSphere reads that one again and not all of them.
 - Not write: it has no right to, and its connections are read-only.
 - Not get in the way: 5 connections at most, a query ends after 10 seconds, it waits 2 seconds for a lock.
 - **`dialplan_xml` is the exception to know about.** It is the text FreeSWITCH runs, and some of FusionPBX's own rows have a PIN

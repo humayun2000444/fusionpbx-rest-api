@@ -13,12 +13,13 @@ cd /
 
 ROLE=routesphere_reader
 
-# One line per table: its columns that may be read. No password, no PIN, no mail address.
+# One line per table: its columns that may be read. No password, no PIN, no mail address. Of the settings of an extension only the names: a value can be anything.
 READABLE="
 v_domains domain_uuid domain_name domain_enabled
 v_destinations destination_uuid domain_uuid dialplan_uuid destination_type destination_number destination_prefix destination_area_code destination_trunk_prefix destination_context destination_enabled
 v_dialplans domain_uuid dialplan_uuid app_uuid hostname dialplan_context dialplan_name dialplan_number dialplan_order dialplan_enabled dialplan_xml
-v_extensions extension_uuid domain_uuid extension number_alias enabled user_context accountcode call_timeout toll_allow limit_max limit_destination user_record hold_music call_group call_screen_enabled do_not_disturb forward_all_enabled forward_all_destination forward_busy_enabled forward_busy_destination forward_no_answer_enabled forward_no_answer_destination forward_user_not_registered_enabled forward_user_not_registered_destination follow_me_uuid follow_me_enabled effective_caller_id_name effective_caller_id_number outbound_caller_id_name outbound_caller_id_number emergency_caller_id_name emergency_caller_id_number
+v_extensions extension_uuid domain_uuid extension number_alias enabled user_context accountcode call_timeout toll_allow limit_max limit_destination user_record hold_music call_group call_screen_enabled do_not_disturb forward_all_enabled forward_all_destination forward_busy_enabled forward_busy_destination forward_no_answer_enabled forward_no_answer_destination forward_user_not_registered_enabled forward_user_not_registered_destination follow_me_uuid follow_me_enabled effective_caller_id_name effective_caller_id_number outbound_caller_id_name outbound_caller_id_number emergency_caller_id_name emergency_caller_id_number missed_call_app
+v_extension_settings extension_setting_uuid domain_uuid extension_uuid extension_setting_type extension_setting_name extension_setting_enabled
 v_follow_me follow_me_uuid domain_uuid follow_me_enabled follow_me_ignore_busy cid_name_prefix cid_number_prefix
 v_follow_me_destinations follow_me_destination_uuid follow_me_uuid domain_uuid follow_me_destination follow_me_delay follow_me_timeout follow_me_prompt follow_me_order
 v_voicemails voicemail_uuid domain_uuid voicemail_id voicemail_enabled greeting_id voicemail_alternate_greet_id
@@ -102,10 +103,11 @@ alter role $ROLE set statement_timeout = '10s';
 alter role $ROLE set lock_timeout = '2s';
 alter role $ROLE set idle_in_transaction_session_timeout = '10s';
 revoke all on all tables in schema public from $ROLE;
+-- xmin is PostgreSQL's own column: which transaction wrote the row. By it config-manager sees which domain has changed.
 do \$\$
 declare r record;
 begin
-    for r in select w.t, string_agg(quote_ident(w.c), ', ') columns from (values $(wanted)) w(t, c) $IN_THIS_VERSION group by w.t loop
+    for r in select w.t, string_agg(quote_ident(w.c), ', ') || ', xmin' columns from (values $(wanted)) w(t, c) $IN_THIS_VERSION group by w.t loop
         execute format('grant select (%s) on public.%I to $ROLE', r.columns, r.t);
     end loop;
 end \$\$;
