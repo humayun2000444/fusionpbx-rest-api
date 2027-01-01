@@ -14,21 +14,19 @@ numbers".
 
 ## The row
 
-`RouteSphere-first`, order 11, right after `user_exists` (10) and before all other steps:
+There are two forms, see "Before all other rows" for the second one. This is the first: `RouteSphere-first`, order 11, right after `user_exists` (10) and
+before all other steps:
 
     <condition field="${expr(below(${strepoch()}-${hash(select/routesphere/alive)},15))}" expression="^1$"/>
     <condition field="${rs_silent}" expression="^0?$"/>
     <condition field="destination_number" expression="^[0-9*#+]{1,40}$">
         <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::start" inline="true"/>
-        <action application="set" data="rs_ask=${create_uuid()}"/>
-        <action application="set" data="rs_since=${strmicroepoch()}"/>
-        <action application="set" data="rs_then=eval"/>
+        <action application="multiset" data="^^~rs_ask=${create_uuid()}~rs_since=${strmicroepoch()}~rs_then=eval"/>
         <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::call,RouteSphere-Does=outside extension"/>
         <action application="sleep" data="2000"/>
         <action application="unset" data="rs_ask"/>
         <action application="execute_extension" data="${rs_then} inline"/>
-        <action application="unset" data="rs_then"/>
-        <action application="set" data="rs_silent=${expr(above(${strmicroepoch()}-${rs_since},1900000))}"/>
+        <action application="multiset" data="^^~rs_then=~rs_silent=${expr(above(${strmicroepoch()}-${rs_since},1900000))}"/>
     </condition>
 
 - **The first condition is the heartbeat.** RouteSphere writes FreeSWITCH's own time into `hash routesphere/alive` every 5 seconds.
@@ -55,6 +53,39 @@ numbers".
   RouteSphere says it a second time after 0.1 seconds.
 - The number pattern has no brackets on purpose. With them FreeSWITCH would set the variable `DP_MATCH` on the call.
 - Names that are no number (`dx`, `cf`, `is_transfer` and so on) do not match. They stay with FusionPBX.
+- `multiset` sets several values in one step, with the sign after `^^` between them. Each step of a call costs FreeSWITCH more than a millisecond of its
+  processor, whatever it does, because it tells every listener that the step begins and that it is over.
+
+## Before all other rows: the word `first`
+
+    php dialplan.php does <domain> first outside extension incoming time ivr group codes queue
+
+FreeSWITCH spends most of the time of a step on going through the rows. It asks for a setting of the dialled phone about 20 times there, and each time it runs a script and
+reads a file. RouteSphere has all these settings in its memory. So with this word the row stands at order 5, before all others, and FreeSWITCH stops at it
+(`continue="false"`). RouteSphere goes through the rows itself and gives the leg the complete list, with the values filled in.
+
+    <condition field="${expr(below(${strepoch()}-${hash(select/routesphere/alive)},15))}" expression="^1$"/>
+    <condition field="${rs_silent}" expression="^0?$"/>
+    <condition field="${expr(equal(0${rs_left},${profile_created_time}))}" expression="^0$"/>
+    <condition field="destination_number" expression="^[0-9*#+]{1,40}$">
+        <action application="multiset" data="^^~rs_ask=${create_uuid()}~rs_since=${strmicroepoch()}~rs_then=eval"/>
+        <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::call,RouteSphere-Does=first outside extension"/>
+        <action application="sleep" data="2000"/>
+        <action application="unset" data="rs_ask"/>
+        <action application="execute_extension" data="${rs_then} inline"/>
+        <action application="multiset" data="^^~rs_then=~rs_silent=${expr(above(${strmicroepoch()}-${rs_since},1900000))}~rs_left=${profile_created_time}"/>
+        <action application="execute_extension" data="${destination_number} XML ${context}"/>
+    </condition>
+
+- **FusionPBX's way is still there.** When RouteSphere leaves the step to FusionPBX, or does not answer, the last step sends the call through all rows, as without this row.
+- **`rs_left` keeps the row from asking twice.** It holds the time at which this step of the call began. In the second search the row finds the same time and does not
+  match. A transfer begins a new step with a time of its own, and that one asks.
+- **When the heartbeat is old, the row does not match,** and FreeSWITCH goes on to the other rows at once.
+- **When RouteSphere is not sure what the rows come to, it leaves the step to FusionPBX:** a setting that it may not read, a function that it does not know, two rows
+  with the same order number of which the order matters.
+- **No other row may stand before this one** (below order 5). It would run a second time when a step is left to FusionPBX. FusionPBX itself has none.
+- This form is for a domain. The row in `public` always stands at order 11: there the number's own row comes first.
+- `does` without `first` puts the row back to order 11.
 
 ## Incoming numbers: the row in `public`
 
@@ -83,15 +114,15 @@ Run it as root on the FusionPBX server, from any folder:
     php dialplan.php plan  <domain>     # what "on" would write; changes nothing
     php dialplan.php on    <domain>     # make the row if needed, and switch it on
     php dialplan.php off   <domain>     # FusionPBX runs the domain's calls alone again
-    php dialplan.php does  <domain> outside extension incoming time ivr group codes queue   # what RouteSphere may do itself; without a feature: nothing
+    php dialplan.php does  <domain> first outside extension incoming time ivr group codes queue   # what RouteSphere may do itself; without a feature: nothing
     php dialplan.php remove <domain>    # take the row out
 
 For the incoming numbers, write `public` in the place of the domain (`on`, `off`, `plan`, `remove`).
 
 `on`, `off` and `does` count for the next step of every call, without a restart. Calls that are up are not touched. The row is an
 ordinary dialplan of the domain, so it can also be switched in Dialplan Manager. A new row allows nothing: RouteSphere only writes into
-its log what takes each call, and whether it could do it itself. `on` keeps the features that the row has, and it renews a row that an
-older version of this job wrote.
+its log what takes each call, and whether it could do it itself. `on` keeps the words that the row has, and it renews a row that the
+version of this job before this one wrote.
 
 ## Features
 
@@ -154,10 +185,10 @@ It gives the leg its steps in one message:
 
     sendmsg <leg>
     call-command: xferext
-    application: unset rs_ask
+    application: multiset ^^~rs_ask=~<more values that are known>
     application: <every other step>
 
-It is no transfer. FusionPBX makes a line of each transfer in the call's details, and one of them would be a missed call.
+Values that are fixed are set together, and never past a step that looks at one of them. It is no transfer. FusionPBX makes a line of each transfer in the call's details, and one of them would be a missed call.
 
 A message that comes too late would cut what the call does by then. So RouteSphere first keeps the leg from going on by itself. The command for
 that does nothing when the leg no longer waits with this mark, and then no message is sent.
@@ -189,15 +220,12 @@ second wait behind the first one:
 **After the ringing** FusionPBX has a script, `failure_handler`, that looks for a forward on busy or without an answer. Before this script
 the leg asks RouteSphere a second question:
 
-    <action application="set" data="rs_ask=${create_uuid()}"/>
-    <action application="set" data="rs_since=${strmicroepoch()}"/>
-    <action application="set" data="rs_then=eval"/>
+    <action application="multiset" data="^^~rs_ask=${create_uuid()}~rs_since=${strmicroepoch()}~rs_then=eval"/>
     <action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::rang"/>
     <action application="sleep" data="${cond('${expr(below(${strepoch()}-${hash(select/routesphere/alive)},15)*(1-0${rs_silent}))}' == '1' ? 2000 : 0)}"/>
     <action application="unset" data="rs_ask"/>
     <action application="execute_extension" data="${rs_then} inline"/>
-    <action application="unset" data="rs_then"/>
-    <action application="set" data="rs_silent=${expr(above(${strmicroepoch()}-${rs_since},1900000))}"/>
+    <action application="multiset" data="^^~rs_then=~rs_silent=${expr(max(0${rs_silent},above(${strmicroepoch()}-${rs_since},1900000)))}"/>
 
 These steps come from RouteSphere, not from the row. RouteSphere forwards the call, or it lets the leg go on: then FusionPBX's script and the
 voicemail run. They also run when RouteSphere is gone by then: without a wait, or after 2 seconds when it crashed in the last 15. Where the
