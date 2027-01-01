@@ -64,7 +64,7 @@ After creating/updating a pair, clear the dialplan cache: `rm /var/cache/fusionp
 - `speed-dial-update.php` - Update speed dial
 - `speed-dial-delete.php` - Delete speed dial
 - `speed-dial-dialplan.php` - Auto-generate dialplan for *XX pattern
-- `speed-dial-lookup.lua` - Lua lookup script (goes to /usr/share/freeswitch/scripts/)
+- `jobs/speed-dial/speed-dial-lookup.lua` - Lua lookup script, installed with `jobs/speed-dial/install.sh`
 
 **Features:** Domain-wide (shared) and personal (per-extension) speed dials.
 Personal overrides domain. Secretary-to-boss speed dial bypasses boss-secretary filter.

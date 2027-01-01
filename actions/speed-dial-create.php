@@ -22,6 +22,11 @@ function do_action($body) {
         return array("error" => "Speed dial code must be * followed by 1-3 digits (e.g., *01, *12)");
     }
 
+    // FreeSWITCH transfers the call to it: with a space in it, it could bring a dialplan of its own
+    if (!rest_is_dial_number($number)) {
+        return rest_invalid("speedDialNumber", "digits, letters and . _ - * # + only");
+    }
+
     // Personal speed dial requires extension_uuid
     if ($type === 'personal' && empty($extension_uuid)) {
         return array("error" => "extensionUuid is required for personal speed dials");
