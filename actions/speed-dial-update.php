@@ -11,8 +11,11 @@ function do_action($body) {
     if (isset($body->speedDialCode) && !preg_match('/\A\*\d{1,3}\z/', (string) rest_str($body->speedDialCode))) {
         return array("error" => "Speed dial code must be * followed by 1-3 digits (e.g., *01, *12)");
     }
-    if (isset($body->speedDialNumber) && !rest_is_dial_number($body->speedDialNumber)) {
-        return rest_invalid("speedDialNumber", "digits, letters and . _ - * # + only");
+    if (isset($body->speedDialNumber)) {
+        $body->speedDialNumber = trim((string) rest_str($body->speedDialNumber));
+        if (!rest_is_dial_number($body->speedDialNumber)) {
+            return rest_invalid("speedDialNumber", "digits, letters and . _ - * # + only");
+        }
     }
 
     $database = new database;

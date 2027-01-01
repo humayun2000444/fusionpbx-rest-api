@@ -8,7 +8,7 @@
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 2; }
 
-B=${1:-$(ls -d /var/backups/fusionpbx-patches/*-speed-dial 2>/dev/null | sort | tail -1)}
+B=${1:-$(ls -d /var/backups/fusionpbx-patches/*-speed-dial 2>/dev/null | sort | tail -1 || true)}
 [ -n "$B" ] && [ -f "$B/source-path" ] || { echo "no backup found (${B:-none})"; exit 2; }
 LIVE=$(cat "$B/source-path")
 

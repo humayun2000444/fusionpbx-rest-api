@@ -142,7 +142,6 @@ speed-dial-create.php
 speed-dial-delete.php
 speed-dial-dialplan.php
 speed-dial-list.php
-speed-dial-lookup.lua
 speed-dial-update.php
 SETUP-MIGRATIONS.sql
 DEPLOY-README.md

@@ -37,7 +37,7 @@ if [ -f "$LIVE" ]; then
     live_sum=$(sum "$LIVE")
     [ "$live_sum" = "$new_sum" ] && { echo "already installed -- nothing to do"; exit 0; }
     case "$live_sum" in
-        9a40da68ff22731812e5c662a3ab71f7) known="the first version (2026-05-11), values of the caller in its queries" ;;
+        9a40da68ff22731812e5c662a3ab71f7) known="the first version (2026-05-11)" ;;
         *) known="" ;;
     esac
     echo "live:   $LIVE  md5 $live_sum  (${known:-UNKNOWN})"
@@ -62,13 +62,15 @@ if [ "$check" = 1 ]; then
 fi
 
 if command -v luac5.2 >/dev/null 2>&1; then
-    luac5.2 -p "$NEW" && echo "syntax: ok (luac5.2)"
+    luac5.2 -p "$NEW" || { echo "the script has a syntax error -- nothing was changed"; exit 1; }
+    echo "syntax: ok (luac5.2)"
 fi
 
 B=/var/backups/fusionpbx-patches/$(date +%Y%m%d-%H%M%S)-speed-dial
 mkdir -p "$B" && chmod 700 "$B"
+[ ! -f "$LIVE" ] || cp -a "$LIVE" "$B/speed-dial-lookup.lua"
+# the last one: without it rollback.sh does not take the folder for a complete backup
 echo "$LIVE" > "$B/source-path"
-[ -f "$LIVE" ] && cp -a "$LIVE" "$B/speed-dial-lookup.lua"
 
 # the owner of the scripts folder owns it, as the other scripts there; rename into place in one step
 TMP=$S/.speed-dial-lookup.lua.new
