@@ -69,24 +69,16 @@ function do_action($body) {
         return array("success" => false) + $switch_error;
     }
 
-    // Whatever an earlier run left waiting is over: only the numbers on the list now are called
-    broadcast_cancel_calls($call_broadcast_uuid);
-    broadcast_drop_waiting($database, $call_broadcast_uuid);
-
-    // Update status to 'running' first
-    $update_sql = "UPDATE v_call_broadcasts SET broadcast_status = 'running', broadcast_last_run = NOW(), update_date = NOW()
-                   WHERE call_broadcast_uuid = :call_broadcast_uuid AND domain_uuid = :domain_uuid";
-    try {
-        $database->execute($update_sql, array(
-            "call_broadcast_uuid" => $call_broadcast_uuid,
-            "domain_uuid" => $db_domain_uuid
-        ));
-    } catch (Exception $e) {
-        return array(
-            "success" => false,
-            "error" => "Failed to update broadcast status: " . $e->getMessage()
-        );
-    }
+    // Running from now on, for one of those who press Start. A second click finds the campaign running and leaves it
+    // alone: it used to set back all numbers, also those that had answered, and everybody was called again.
+    $mine = $database->select(
+        "UPDATE v_call_broadcasts SET broadcast_status = 'running', broadcast_last_run = NOW(), update_date = NOW()
+         WHERE call_broadcast_uuid = :call_broadcast_uuid AND domain_uuid = :domain_uuid
+           AND COALESCE(broadcast_status, 'idle') <> 'running'
+         RETURNING call_broadcast_uuid",
+        array("call_broadcast_uuid" => $call_broadcast_uuid, "domain_uuid" => $db_domain_uuid), "row"
+    );
+    $starts = !empty($mine);
 
     // Verify status was updated
     $verify_sql = "SELECT broadcast_status FROM v_call_broadcasts WHERE call_broadcast_uuid = :call_broadcast_uuid";
@@ -96,6 +88,13 @@ function do_action($body) {
             "success" => false,
             "error" => "Failed to update broadcast status"
         );
+    }
+
+    // Whatever an earlier run left waiting is over: only the numbers on the list now are called
+    if ($starts) {
+        broadcast_cancel_calls($call_broadcast_uuid);
+        broadcast_drop_waiting($database, $call_broadcast_uuid);
+        broadcast_cancel_calls($call_broadcast_uuid); // one that was being placed at that very moment
     }
 
     // Retry settings
@@ -117,11 +116,13 @@ function do_action($body) {
     $phone_numbers = array_filter(explode("\n", trim($broadcast['broadcast_phone_numbers'])));
 
     // Insert leads into tracking table (skip duplicates)
-    foreach ($phone_numbers as $phone_line) {
+    $seen = array();
+    foreach ($starts ? $phone_numbers : array() as $phone_line) {
         $phone_line_clean = str_replace(";", "|", $phone_line);
         $phone_parts_clean = explode("|", $phone_line_clean);
         $phone_clean = preg_replace('/\D/', '', trim($phone_parts_clean[0]));
-        if (!empty($phone_clean) && is_numeric($phone_clean)) {
+        if (!empty($phone_clean) && is_numeric($phone_clean) && !isset($seen[$phone_clean])) {
+            $seen[$phone_clean] = true;
             // Check if lead already exists for this broadcast
             $check_sql = "SELECT call_broadcast_lead_uuid FROM v_call_broadcast_leads
                           WHERE call_broadcast_uuid = :broadcast_uuid AND phone_number = :phone";
@@ -147,13 +148,17 @@ function do_action($body) {
                     // Skip duplicate or error, continue
                 }
             } else {
-                // Reset existing lead for re-run
+                // Reset existing lead for re-run. Not one that is being called for this run already: the campaign counts as
+                // running since a moment, and whoever places calls may have been quick.
                 $reset_sql = "UPDATE v_call_broadcast_leads SET lead_status = 'pending', attempts = 0,
                               max_attempts = :max_attempts, hangup_cause = NULL, next_retry_at = NULL, last_attempt_at = NULL,
-                              billsec = 0, call_duration = 0, xml_cdr_uuid = NULL, update_date = NOW()
-                              WHERE call_broadcast_lead_uuid = :lead_uuid";
+                              billsec = 0, call_duration = 0, xml_cdr_uuid = NULL, abandoned = false, update_date = NOW()
+                              WHERE call_broadcast_lead_uuid = :lead_uuid
+                                AND NOT COALESCE(lead_status = 'calling' AND last_attempt_at >= (SELECT broadcast_last_run
+                                    FROM v_call_broadcasts WHERE call_broadcast_uuid = :broadcast_uuid), false)";
                 $database->execute($reset_sql, array(
                     "lead_uuid" => $existing['call_broadcast_lead_uuid'],
+                    "broadcast_uuid" => $call_broadcast_uuid,
                     "max_attempts" => $max_attempts
                 ));
             }
@@ -164,29 +169,19 @@ function do_action($body) {
     if ($pacing_mode === 'predictive') {
         // Reset current dial ratio to base ratio
         $base_ratio = isset($broadcast['broadcast_dial_ratio']) ? floatval($broadcast['broadcast_dial_ratio']) : 1.50;
-        $database->execute(
-            "UPDATE v_call_broadcasts SET broadcast_current_dial_ratio = :ratio, broadcast_total_answered = 0,
-             broadcast_total_abandoned = 0 WHERE call_broadcast_uuid = :uuid",
-            array("ratio" => $base_ratio, "uuid" => $call_broadcast_uuid)
-        );
+        if ($starts) {
+            $database->execute(
+                "UPDATE v_call_broadcasts SET broadcast_current_dial_ratio = :ratio, broadcast_total_answered = 0,
+                 broadcast_total_abandoned = 0 WHERE call_broadcast_uuid = :uuid",
+                array("ratio" => $base_ratio, "uuid" => $call_broadcast_uuid)
+            );
+        }
 
-        // Start the dialer daemon if not already running
-        $pid_file = '/var/run/fusionpbx/dialer.pid';
-        $dialer_running = false;
-        if (file_exists($pid_file)) {
-            $pid = trim(file_get_contents($pid_file));
-            if ($pid && file_exists("/proc/$pid")) {
-                $dialer_running = true;
-            }
-        }
-        if (!$dialer_running) {
-            $dialer_script = '/var/www/fusionpbx/app/rest_api/actions/call-broadcast-dialer.php';
-            exec("nohup php $dialer_script > /dev/null 2>&1 &");
-        }
+        broadcast_ensure_dialer();
 
         return array(
             "success" => true,
-            "message" => "Predictive broadcast started - dialer engine will pace calls based on agent availability",
+            "message" => $starts ? "Predictive broadcast started - dialer engine will pace calls based on agent availability" : "Broadcast is running already",
             "callBroadcastUuid" => $call_broadcast_uuid,
             "broadcastName" => $broadcast_name,
             "pacingMode" => "predictive",
@@ -198,11 +193,12 @@ function do_action($body) {
     }
 
     // POWER MODE: the whole list goes to the switch now, spread out by the concurrent limit
-    $scheduled_calls = broadcast_place_leads($database, $plan, 'pending', '', $plan['start_seconds']);
+    $scheduled_calls = $starts ? broadcast_place_leads($database, $plan, 'pending', '', $plan['start_seconds'])
+                               : broadcast_waiting($database, $call_broadcast_uuid);
 
     return array(
         "success" => true,
-        "message" => "Broadcast started successfully",
+        "message" => $starts ? "Broadcast started successfully" : "Broadcast is running already",
         "callBroadcastUuid" => $call_broadcast_uuid,
         "broadcastName" => $broadcast_name,
         "scheduledCalls" => $scheduled_calls,
