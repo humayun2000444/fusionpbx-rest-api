@@ -67,6 +67,8 @@ function do_action($body) {
             return ['error' => 'Failed to parse call data', 'uuid' => $call_uuid];
         }
 
+        $runs_nothing = only_let_it_out($call_data['Call-Direction'] ?? null, $call_data['variable_current_application'] ?? null);
+
         // Extract important call details
         $response = [
             'uuid' => $call_uuid,
@@ -109,8 +111,8 @@ function do_action($body) {
                 'other_leg_uuid' => $call_data['Other-Leg-Unique-ID'] ?? $call_data['variable_other_leg_uuid'] ?? null
             ],
             'application' => [
-                'current_application' => $call_data['variable_current_application'] ?? null,
-                'current_application_data' => dialled_without_address($call_data['variable_current_application_data'] ?? null)
+                'current_application' => $runs_nothing ? null : ($call_data['variable_current_application'] ?? null),
+                'current_application_data' => $runs_nothing ? null : dialled_without_address($call_data['variable_current_application_data'] ?? null)
             ],
             'domain_info' => [
                 'domain_uuid' => $call_data['variable_domain_uuid'] ?? null,

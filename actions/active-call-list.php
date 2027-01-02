@@ -108,6 +108,7 @@ function do_action($body) {
                     }
                 }
 
+                $runs_nothing = only_let_it_out($channel['direction'] ?? null, $channel['application'] ?? null);
                 $call = [
                     'uuid' => $channel['uuid'] ?? null,
                     'direction' => $channel['direction'] ?? null,
@@ -119,8 +120,8 @@ function do_action($body) {
                     'cid_num' => $channel['cid_num'] ?? null,
                     'ip_addr' => $channel['ip_addr'] ?? null,
                     'dest' => $channel['dest'] ?? null,
-                    'application' => $channel['application'] ?? null,
-                    'application_data' => dialled_without_address($channel['application_data'] ?? null),
+                    'application' => $runs_nothing ? '' : ($channel['application'] ?? null),
+                    'application_data' => $runs_nothing ? '' : dialled_without_address($channel['application_data'] ?? null),
                     'dialplan' => $channel['dialplan'] ?? null,
                     'context' => $channel['context'] ?? null,
                     'read_codec' => $channel['read_codec'] ?? null,
