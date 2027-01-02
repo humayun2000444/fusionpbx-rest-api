@@ -144,8 +144,8 @@ function do_action($body) {
     foreach ($details as $d) {
         $database->execute("INSERT INTO v_dialplan_details (dialplan_detail_uuid, domain_uuid, dialplan_uuid,
             dialplan_detail_tag, dialplan_detail_type, dialplan_detail_data,
-            dialplan_detail_group, dialplan_detail_order)
-            VALUES (:uuid, :domain_uuid, :dialplan_uuid, :tag, :type, :data, :grp, :ord)",
+            dialplan_detail_group, dialplan_detail_order, dialplan_detail_enabled)
+            VALUES (:uuid, :domain_uuid, :dialplan_uuid, :tag, :type, :data, :grp, :ord, 'true')",
             array("uuid" => uuid(), "domain_uuid" => $db_domain_uuid, "dialplan_uuid" => $dialplan_uuid,
                   "tag" => $d[0], "type" => $d[1], "data" => $d[2], "grp" => $d[3], "ord" => $order));
         $order += 10;

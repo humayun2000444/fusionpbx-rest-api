@@ -4,6 +4,7 @@
 // Each domain gets dialplan entries to route calls to other branch domains via prefix
 
 require_once dirname(__FILE__) . '/../lib/branch-scope.php';
+require_once dirname(__FILE__) . '/../lib/dialplan_details.php';
 
 $required_params = array("branchGroupUuid");
 
@@ -94,7 +95,10 @@ function do_action($body) {
 
         // Build dialplan XML with routes to each OTHER branch
         $xml = '';
-        $detail_order = 10;
+        // The same as detail rows, for FusionPBX's page. It can make only one <extension> of them, so each branch is a group of its own, and the
+        // first one that fits is the last one that is looked at.
+        $details = array();
+        $detail_group = 0;
 
         foreach ($members as $target) {
             if ($target['domain_uuid'] === $source_domain_uuid) {
@@ -111,12 +115,18 @@ function do_action($body) {
             // (values checked by branch_member_dialplan_error; escaped for XML on top)
             $xml .= '<extension name="Branch: ' . rest_xml($target_label) . ' (' . rest_xml($prefix) . 'xxxx)" continue="false">' . "\n";
             $xml .= '  <condition field="destination_number" expression="' . rest_xml($pattern) . '">' . "\n";
-            $xml .= '    <action application="set" data="domain_name=' . rest_xml($target_domain) . '"/>' . "\n";
-            $xml .= '    <action application="set" data="domain_uuid=' . rest_xml($target['domain_uuid']) . '"/>' . "\n";
-            $xml .= '    <action application="set" data="hangup_after_bridge=true"/>' . "\n";
-            $xml .= '    <action application="set" data="continue_on_fail=false"/>' . "\n";
-            $xml .= '    <action application="set" data="effective_caller_id_name=[' . rest_xml($source['branch_label']) . '] ${caller_id_name}"/>' . "\n";
-            $xml .= '    <action application="bridge" data="user/$1@' . rest_xml($target_domain) . '"/>' . "\n";
+            $detail_group += 10;
+            $details[] = array('condition', 'destination_number', $pattern, $detail_group, 'on-true');
+            foreach (array(
+                array('set', 'domain_name=' . $target_domain),
+                array('set', 'domain_uuid=' . $target['domain_uuid']),
+                array('set', 'hangup_after_bridge=true'),
+                array('set', 'continue_on_fail=false'),
+                array('set', 'effective_caller_id_name=[' . $source['branch_label'] . '] ${caller_id_name}'),
+                array('bridge', 'user/$1@' . $target_domain)) as $step) {
+                $xml .= '    <action application="' . $step[0] . '" data="' . rest_xml($step[1]) . '"/>' . "\n";
+                $details[] = array('action', $step[0], $step[1], $detail_group);
+            }
             $xml .= '  </condition>' . "\n";
             $xml .= '</extension>' . "\n";
         }
@@ -156,51 +166,7 @@ function do_action($body) {
                 continue;
             }
 
-            // Also insert dialplan details for FusionPBX UI compatibility
-            $detail_order = 10;
-            foreach ($members as $target) {
-                if ($target['domain_uuid'] === $source_domain_uuid) continue;
-
-                $prefix = $target['branch_prefix'];
-                $detail_uuid = uuid();
-                $pattern = '^' . $prefix . '(\d{3,5})$';
-
-                // Condition: destination_number match
-                $database->execute(
-                    "INSERT INTO v_dialplan_details (dialplan_detail_uuid, dialplan_uuid, domain_uuid,
-                        dialplan_detail_tag, dialplan_detail_type, dialplan_detail_data,
-                        dialplan_detail_group, dialplan_detail_order)
-                     VALUES (:uuid, :dp_uuid, :domain_uuid, 'condition', 'destination_number', :pattern,
-                        :grp, :ord)",
-                    array(
-                        "uuid" => $detail_uuid,
-                        "dp_uuid" => $dialplan_uuid,
-                        "domain_uuid" => $source_domain_uuid,
-                        "pattern" => $pattern,
-                        "grp" => $detail_order,
-                        "ord" => "10"
-                    )
-                );
-
-                // Action: bridge to target domain
-                $database->execute(
-                    "INSERT INTO v_dialplan_details (dialplan_detail_uuid, dialplan_uuid, domain_uuid,
-                        dialplan_detail_tag, dialplan_detail_type, dialplan_detail_data,
-                        dialplan_detail_group, dialplan_detail_order)
-                     VALUES (:uuid, :dp_uuid, :domain_uuid, 'action', 'bridge', :data,
-                        :grp, :ord)",
-                    array(
-                        "uuid" => uuid(),
-                        "dp_uuid" => $dialplan_uuid,
-                        "domain_uuid" => $source_domain_uuid,
-                        "data" => 'user/$1@' . $target['domain_name'],
-                        "grp" => $detail_order,
-                        "ord" => "20"
-                    )
-                );
-
-                $detail_order += 10;
-            }
+            dialplan_details_write($database, $source_domain_uuid, $dialplan_uuid, $details);
 
             $generated[] = array(
                 "domainName" => $source_domain_name,
