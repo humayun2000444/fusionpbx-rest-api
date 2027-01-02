@@ -176,6 +176,11 @@ function do_action($body) {
     // The dialplan has to follow, or calls go to the old number / no queue.
     cc_queue_sync_dialplan($database, $queue['dialplan_uuid'], $new_extension, $domain_name);
 
+    // A reload reads the queues, agents and tiers out of a text that FusionPBX keeps. With the old text the queue gets
+    // its old settings back, and with a new extension it is not found at all.
+    require_once "resources/switch.php";
+    remove_config_from_cache('configuration:callcenter.conf');
+
     // Reload queue in FreeSWITCH
     $esl = event_socket::create();
     $esl_result = null;

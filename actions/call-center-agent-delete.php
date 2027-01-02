@@ -48,6 +48,10 @@ function do_action($body) {
     $sql_delete = "DELETE FROM v_call_center_agents WHERE call_center_agent_uuid = :agent_uuid";
     $database->execute($sql_delete, array("agent_uuid" => $agent_uuid));
 
+    // or the next reload of any queue brings this agent back
+    require_once "resources/switch.php";
+    remove_config_from_cache('configuration:callcenter.conf');
+
     // Delete agent from FreeSWITCH
     if ($esl) {
         $cmd = "callcenter_config agent del $agent_uuid";

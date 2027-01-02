@@ -111,6 +111,10 @@ function do_action($body) {
 
     $database->execute($sql_update, $parameters);
 
+    // or the next reload of any queue brings the old values of this agent back
+    require_once "resources/switch.php";
+    remove_config_from_cache('configuration:callcenter.conf');
+
     // Update agent in FreeSWITCH
     $esl = event_socket::create();
     $esl_results = array();
