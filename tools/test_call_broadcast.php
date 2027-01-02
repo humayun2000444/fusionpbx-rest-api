@@ -478,6 +478,9 @@ pass(100); $one = $give($u, 1); $ask(array("giveBack" => $one)); pass(700); $r =
 $u = campaign(array($a, $b), array("broadcast_retry_interval" => 10800)); act_start(body($u)); $calls = $give($u, 2); array_map($place, $calls); $ask(array("results" => array($ended($calls[0], 'NO_ANSWER'), $ended($calls[1], 'NORMAL_CLEARING', 5))));
 pass(10700); minute(); $was = array(leads()[$a], status()); pass(200); minute(); $calls = $give($u, 2);
 is("$zone: a retry after three hours is not over before its time", array($was, count($calls), leads()[$a]), array(array('retry_pending/1/NO_ANSWER', 'running'), 1, 'calling/2/NO_ANSWER'));
+$u = campaign(array($a), array("broadcast_retry_interval" => 10800)); act_start(body($u)); $calls = $give($u, 1); $place($calls[0]); $ask(array("results" => array($ended($calls[0], 'NO_ANSWER'))));
+q("UPDATE v_call_broadcasts SET broadcast_retry_interval = 300, update_date = NOW()"); pass(8000); minute();
+is("$zone: also when the campaign now waits five minutes only: the number was told three hours", array(leads()[$a], status()), array('retry_pending/1/NO_ANSWER', 'running'));
 
 // ---- predictive: the free agents, and the ratio that moves with those who found none
 event_socket::$agents = "name|instance_id|uuid|type|contact|status|state|max_no_answer\nann|single_box||callback|user/1|Available|Waiting|3\nbob|single_box||callback|user/2|Available|In a queue call|3\n+OK\n";
@@ -490,6 +493,8 @@ $r = array(); foreach (array(1, 2, 3, 4, 5) as $i) $r[] = $ask(array("agents" =>
 q("UPDATE v_call_broadcast_leads SET abandoned = false"); $r = array(); foreach (array(1, 2) as $i) $r[] = $ask(array("agents" => array($u)))[0]['dialRatio']; is("$zone: predictive: and slowly more again", $r, array(1.05, 1.1));
 pass(20000); minute(); is("$zone: predictive: it waits for its agents, however long", array(leads()[$c], status()), array('pending/0', 'running'));
 $calls = $give($u, 2); event_socket::$agents = ''; pass(130); $x = $ask(array("results" => array($ended($calls[0], 'NO_ANSWER'), $ended($calls[1], 'NO_ANSWER')), "agents" => array($u))); is("$zone: predictive: finished, also without a free agent", array($x, status()), array(array(), 'completed'));
+$u = campaign(array($a), array_merge($pred, array("broadcast_retry_enabled" => "true"))); act_start(body($u)); $calls = $give($u, 1); $place($calls[0]); $ask(array("results" => array($ended($calls[0], 'NO_ANSWER')))); pass(20000); minute();
+is("$zone: predictive: who is to be called again waits for the agents too", array(leads()[$a], status()), array('retry_pending/1/NO_ANSWER', 'running'));
 $u = campaign(array($a, $b), $pred); act_start(body($u)); $calls = $give($u, 2); array_map($place, $calls); $its_record($calls[0], 4); minute(); $was = leads()[$a];
 $late = array("results" => array($ended($calls[0], 'NORMAL_CLEARING', 4, true), $ended($calls[1], 'NO_ANSWER', 0, true))); $ask($late); $ask($late);
 is("$zone: predictive: answered and nobody talked with them, and the clock had the record first: that is written down all the same, and counts once", array($was, leads()[$a], q("SELECT phone_number FROM v_call_broadcast_leads WHERE abandoned"), act_list(body($u))['broadcasts'][0]['broadcast_total_abandoned']),
