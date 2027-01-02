@@ -718,8 +718,25 @@ function broadcast_close_finished($database, $broadcast, $routesphere = false) {
 }
 
 /**
- * The numbers that RouteSphere left waiting: it is not there any more, or may not run the campaign any more. They are placed
- * as without it. Returns how many, or array('error' => ...).
+ * The same for the dialer, which has looked at the leads already. Start marks a campaign running before it fills the list, so an
+ * empty list is no end yet: somebody has to have been called since then, or two minutes have to be over.
+ */
+function broadcast_close_predictive($database, $call_broadcast_uuid) {
+    $done = $database->select(
+        "UPDATE v_call_broadcasts b SET broadcast_status = 'completed', update_date = NOW()
+         WHERE b.call_broadcast_uuid = :uuid AND b.broadcast_status = 'running'
+           AND (b.broadcast_last_run < LOCALTIMESTAMP - INTERVAL '2 minutes' OR EXISTS (SELECT 1 FROM v_call_broadcast_leads l
+                WHERE l.call_broadcast_uuid = b.call_broadcast_uuid AND l.last_attempt_at >= b.broadcast_last_run))
+         RETURNING b.call_broadcast_uuid",
+        array("uuid" => $call_broadcast_uuid), "row"
+    );
+    return !empty($done);
+}
+
+/**
+ * The numbers that were left waiting: RouteSphere is not there any more, or may not run the campaign any more (it may not have
+ * called anybody yet), or a start ended in the middle of its list. They are placed as without RouteSphere. Returns how many, or
+ * array('error' => ...).
  *
  * Not before nobody has called a number of the campaign for two minutes and one 'spacing': somebody may still be at it, and
  * RouteSphere is often back by then.
@@ -772,8 +789,9 @@ function broadcast_follow_up($database, $log) {
             $its = campaign_is_routespheres($database, $b);
             $again = $left = 0;
             if ($runs && $b['broadcast_retry_enabled'] === 'true') $again = broadcast_place_retries($database, $b, $b['domain_name']);
-            if ($runs && !$routesphere && $its) $left = broadcast_place_left($database, $b, $b['domain_name']);
             $completed = broadcast_close_finished($database, $b, $its);
+            // after that: what nobody has called for two hours is over, and nobody is called so late
+            if ($runs && !$routesphere && !$completed) $left = broadcast_place_left($database, $b, $b['domain_name']);
         } catch (Throwable $e) {
             $log("Broadcast '{$b['broadcast_name']}' ({$b['call_broadcast_uuid']}): " . $e->getMessage());
             continue;
