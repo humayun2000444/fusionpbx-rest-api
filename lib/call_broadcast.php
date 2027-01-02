@@ -733,7 +733,8 @@ function broadcast_place_left($database, $broadcast, $domain_name) {
 /**
  * Results, retries and closing, every minute, for each campaign with something open.
  * The dialer does all three for a running predictive campaign. RouteSphere does the first two
- * for a campaign that it runs; the clock writes down what RouteSphere could not report.
+ * for a campaign that it runs; the clock writes down what RouteSphere could not report, and tells
+ * it that a retry is due.
  * $log takes one line of text.
  */
 function broadcast_follow_up($database, $log) {
@@ -758,10 +759,8 @@ function broadcast_follow_up($database, $log) {
             $ended = broadcast_sync_leads($database, $b);
             $its = campaign_is_routespheres($database, $b);
             $again = $left = 0;
-            if ($runs && !$routesphere) {
-                if ($b['broadcast_retry_enabled'] === 'true') $again = broadcast_place_retries($database, $b, $b['domain_name']);
-                if ($its) $left = broadcast_place_left($database, $b, $b['domain_name']);
-            }
+            if ($runs && $b['broadcast_retry_enabled'] === 'true') $again = broadcast_place_retries($database, $b, $b['domain_name']);
+            if ($runs && !$routesphere && $its) $left = broadcast_place_left($database, $b, $b['domain_name']);
             $completed = broadcast_close_finished($database, $b, $its);
         } catch (Throwable $e) {
             $log("Broadcast '{$b['broadcast_name']}' ({$b['call_broadcast_uuid']}): " . $e->getMessage());
@@ -769,7 +768,7 @@ function broadcast_follow_up($database, $log) {
         }
         if ($ended || $again || $left || $completed) {
             $log("Broadcast '{$b['broadcast_name']}' ({$b['call_broadcast_uuid']}): $ended calls ended, "
-                . (is_array($again) ? "retry failed: {$again['error']}" : "$again called again")
+                . (is_array($again) ? "retry failed: {$again['error']}" : "$again " . ($routesphere ? "wait for RouteSphere to call again" : "called again"))
                 . ($left ? ", without RouteSphere: " . (is_array($left) ? $left['error'] : "$left called") : "") . ($completed ? ", completed" : ""));
         }
     }

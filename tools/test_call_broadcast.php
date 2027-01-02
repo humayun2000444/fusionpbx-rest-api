@@ -411,6 +411,8 @@ $r = act_retry(body($u)); is("$zone: Retry by hand", array($r['retried'], event_
 $u = campaign(array($a)); act_start(body($u)); $calls = $give($u, 1); event_socket::woken(); act_delete(body($u)); is("$zone: Delete", array(event_socket::woken(), $place($calls[0]), $ask()), array(array("wake $u"), false, array()));
 $ask(array("results" => array($ended($calls[0], 'NO_ANSWER')), "giveBack" => $calls));
 $u = campaign(array($a), array("broadcast_status" => "stopped")); $may('outside'); act_stop(body($u)); is("$zone: without the word nobody is told", event_socket::woken(), array()); $may('first broadcast');
+$u = campaign(array($a, $b)); act_start(body($u)); $calls = $give($u, 1); $place($calls[0]); $ask(array("results" => array($ended($calls[0], 'NO_ANSWER')))); pass(290); event_socket::woken(); minute(); $early = event_socket::woken(); pass(20); minute();
+is("$zone: a retry is due: the clock tells RouteSphere, and places nothing", array($early, event_socket::woken(), event_socket::$waiting, leads()[$a]), array(array(), array("wake $u"), array(), 'retry_pending/1/NO_ANSWER'));
 
 // ---- what RouteSphere could not report: it was killed
 $u = campaign(array($a, $b, $c)); act_start(body($u)); $calls = $give($u, 3); $place($calls[0]); $place($calls[1]); pass(50); minute();
