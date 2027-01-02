@@ -17,9 +17,18 @@ $required_params = array("domain_uuid");
  *     means the agent's phone hung up; send_bye means the far side did.
  *   * A CAMPAIGN/DIALER call (no extension_uuid) is the leg towards the
  *     customer, where recv_bye means the customer hung up.
+ *   * A campaign that RouteSphere runs has ONE leg for each call, and so one
+ *     record, also when it goes on to a queue and an agent takes it: the leg
+ *     towards the customer. It names the customer as the caller, as the agent
+ *     has seen them, and the queue as the destination. Whom the company called
+ *     is in caller_destination. FusionPBX's own way leaves a second record
+ *     with these numbers, of a leg inside the PBX: that has no SIP call id.
  *   * answer_epoch is 0, not null, when the call was never answered — so ring
  *     time is answer - start only when answered, else the whole attempt.
  */
+
+/** This row is the only record of a campaign's call. */
+const CDR_ONE_LEG = "c.sip_call_id IS NOT NULL AND c.caller_destination = c.caller_id_number AND c.destination_number <> c.caller_destination";
 
 if (!function_exists('cdr_outbound_stamp')) {
     function cdr_outbound_stamp($value, $end = false) {
@@ -65,7 +74,9 @@ function do_action($body) {
                 c.caller_id_number, c.caller_id_name, c.destination_number,
                 c.billsec, c.duration, c.hold_accum_seconds, c.sip_hangup_disposition,
                 c.hangup_cause, c.record_name, c.record_length,
-                c.extension_uuid, e.extension, e.effective_caller_id_name
+                c.extension_uuid, e.extension, e.effective_caller_id_name,
+                CASE WHEN " . CDR_ONE_LEG . " THEN coalesce((SELECT j.json->'variables'->>'sip_from_user' FROM v_xml_cdr_json j
+                    WHERE j.xml_cdr_uuid = c.xml_cdr_uuid LIMIT 1), '') END AS campaign_shows
            FROM v_xml_cdr c
            LEFT JOIN v_extensions e ON e.extension_uuid = c.extension_uuid
           WHERE " . implode(" AND ", $where) . "
@@ -82,6 +93,7 @@ function do_action($body) {
         $billsec = max(0, (int) $r['billsec']);
         $answered = $billsec > 0 && $answer_epoch > 0;
         $hold = max(0, (int) $r['hold_accum_seconds']);
+        $one_leg = $r['campaign_shows'] !== null;
         $agent_leg = !empty($r['extension_uuid']);
 
         $cause = strtoupper((string) $r['hangup_cause']);
@@ -96,6 +108,7 @@ function do_action($body) {
         $recv = strpos($disc, 'recv_') === 0;
         $send = strpos($disc, 'send_') === 0;
         if (!$recv && !$send) { $initiator = ''; }
+        elseif ($one_leg) { $initiator = $recv ? 'customer' : ($agent_leg ? 'agent' : 'system'); }
         elseif ($agent_leg) { $initiator = $recv ? 'agent' : ($answered ? 'customer' : 'system'); }
         else { $initiator = $recv ? 'customer' : 'system'; }
 
@@ -106,16 +119,16 @@ function do_action($body) {
             'start_epoch' => $start_epoch,
             'end_epoch' => $end_epoch,
             // For an outbound call the "DID" is the caller ID the customer saw.
-            'did' => $r['caller_id_number'],
-            'destination' => $r['destination_number'],
-            'customer_number' => $r['destination_number'],
+            'did' => $one_leg ? $r['campaign_shows'] : $r['caller_id_number'],
+            'destination' => $one_leg ? $r['caller_id_number'] : $r['destination_number'],
+            'customer_number' => $one_leg ? $r['caller_id_number'] : $r['destination_number'],
             'answered' => $answered,
             'abandoned' => !$answered,
             'status' => $status_out,
             'hangup_cause' => $r['hangup_cause'],
             'agent_extension' => $agent_leg ? $r['extension'] : null,
             'agent_name' => $agent_leg ? $r['effective_caller_id_name'] : null,
-            'campaign' => !$agent_leg,
+            'campaign' => $one_leg || !$agent_leg,
             'time_in_queue' => null,
             'ring_time' => $answered ? max(0, $answer_epoch - $start_epoch) : max(0, $end_epoch - $start_epoch),
             'talk_time' => $answered ? max(0, $billsec - $hold) : 0,
