@@ -44,51 +44,40 @@ function do_action($body) {
         return rest_invalid('domain_name');
     }
 
-    // Resolve domain_name if not provided
-    if (empty($domain_name) && !empty($domain_uuid)) {
-        global $db;
-        if (isset($db)) {
-            $sql = "SELECT domain_name FROM v_domains WHERE domain_uuid = :domain_uuid";
-            $parameters = array();
-            $parameters['domain_uuid'] = $domain_uuid;
-            $row = $db->select($sql, $parameters, 'row');
-            if (!empty($row['domain_name'])) {
-                $domain_name = $row['domain_name'];
-            }
-        }
-        if (empty($domain_name)) {
-            $domain_name = "hippbx.btcliptelephony.gov.bd";
-        }
+    // Resolve domain_name if not provided. Without one there is no phone to call and no dialplan: a name of
+    // our own in its place would ring the phone of another customer, who would pay for the call, too.
+    if ($domain_name === "" && $domain_uuid !== "") {
+        $sql = "SELECT domain_name FROM v_domains WHERE domain_uuid = :domain_uuid";
+        $database = new database;
+        $domain_name = (string) $database->select($sql, array("domain_uuid" => $domain_uuid), "column");
         // Looked up from v_domains: checked like a domain_name from the request.
-        if (!rest_is_domain_name($domain_name)) {
+        if ($domain_name !== "" && !rest_is_domain_name($domain_name)) {
             return array("error" => "domain name of this domain is not usable", "code" => 500);
         }
     }
+    if ($domain_name === "") {
+        return array("error" => "domain not found", "code" => 404);
+    }
 
-    // Build originate command: ring agent first, then connect to destination via dialplan
+    // Build originate command: ring agent first, then connect to destination via dialplan.
+    // user/ finds the phone where it is registered, on whatever profile, and when it has answered gives the leg
+    // what the extension has: its number for outside calls, its account, the calls that it may make.
+    // sofia/internal/<extension>@<domain>, as it was here, is an address in the DNS and not a registered phone.
     $originate_cmd = "originate {origination_caller_id_number=" . $caller_id_number
         . ",origination_caller_id_name=" . $caller_id_number
         . ",domain_uuid=" . $domain_uuid
         . ",domain_name=" . $domain_name
         . ",ignore_early_media=true"
-        . "}sofia/internal/" . $agent_extension . "@" . $domain_name
+        . "}user/" . $agent_extension . "@" . $domain_name
         . " " . $destination_number . " XML " . $domain_name;
 
     try {
-        $event_socket_ip = isset($_SESSION["event_socket_ip_address"]) ? $_SESSION["event_socket_ip_address"] : "127.0.0.1";
-        $event_socket_port = isset($_SESSION["event_socket_port"]) ? $_SESSION["event_socket_port"] : "8021";
-        $event_socket_password = isset($_SESSION["event_socket_password"]) ? $_SESSION["event_socket_password"] : "ClueCon";
-
         $result = null;
 
-        // Try ESL first
-        if (function_exists("event_socket_create")) {
-            $fp = @event_socket_create($event_socket_ip, $event_socket_port, $event_socket_password);
-
-            if ($fp && is_resource($fp)) {
-                $result = event_socket_request($fp, "api " . $originate_cmd);
-                fclose($fp);
-            }
+        // FusionPBX's own connection, as in active-call-list.php. The answer comes when the phone has answered, or not.
+        if (event_socket::create()->is_connected()) {
+            $answer = event_socket::api($originate_cmd);
+            $result = is_string($answer) ? $answer : false;
         }
 
         // Fallback to fs_cli (the whole command as one shell argument)
