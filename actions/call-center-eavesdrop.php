@@ -133,7 +133,8 @@ function leg_of_the_customer($uuid) {
 
 /**
  * A queue says which side is which. Otherwise it is a phone of ours: one that has logged in and dialled (user_name),
- * or one that the switch has called (dialed_user). A leg from or to the carrier has neither.
+ * or one that the switch has called. FreeSWITCH writes dialed_user on both legs of such a call, on the phone and on
+ * the leg that has called it, which can be the customer. Only the phone's own presence_id is that user.
  */
 function is_the_agents_leg($uuid) {
     $value = function ($name) use ($uuid) {
@@ -141,7 +142,9 @@ function is_the_agents_leg($uuid) {
         return $found === '_undef_' || strpos($found, '-ERR') === 0 ? '' : $found;
     };
     $side = $value('cc_side');
-    return $side !== '' ? $side === 'agent' : $value('user_name') . $value('dialed_user') !== '';
+    if ($side !== '') { return $side === 'agent'; }
+    $user = $value('dialed_user');
+    return $value('user_name') !== '' || ($user !== '' && $value('presence_id') === $user . '@' . $value('dialed_domain'));
 }
 
 /**

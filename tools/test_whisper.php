@@ -51,12 +51,18 @@ function check($what, $one, $two, $named, $wanted, $mode = 'whisper') {
 }
 
 $dialled = array('user_name' => '111');     // a phone that has logged in and dialled
-$called = array('dialed_user' => '111');    // a phone that the switch has called
+$calls = array('dialed_user' => '111', 'dialed_domain' => 'shop.example.com');      // what FreeSWITCH writes on a leg that calls our phone 111, and on that phone
+$called = $calls + array('presence_id' => '111@shop.example.com');                  // the phone
 $carrier = array('sip_gateway_name' => 'x');
 check('an agent has called somebody, and the page names the agent', $dialled, $carrier, leg(1), leg(2));
 check('the same call, and the page names the customer', $dialled, $carrier, leg(2), leg(2));
 check('somebody has called an agent, and the page names the agent', $carrier, $called, leg(2), leg(1));
 check('the same call, and the page names the customer', $carrier, $called, leg(1), leg(1));
+check('a customer has called our phone directly, and the page names the agent', $carrier + $calls, $called, leg(2), leg(1));
+check('the same call, and the page names the customer', $carrier + $calls, $called, leg(1), leg(1));
+$number = $calls + array('presence_id' => '01700000000@shop.example.com');          // FreeSWITCH gives a call from outside a presence_id of its own on some profiles
+check('the same, and the carrier\'s leg has a presence_id, too', $number, $called, leg(2), leg(1));
+check('one of our phones has called another one: it stays with the one that was named', $dialled + $calls + array('presence_id' => '112@shop.example.com'), $called, leg(2), leg(2));
 
 // a queue says which side is which, so a colleague who waits in it is the customer
 $waits = $dialled + array('cc_side' => 'member');
