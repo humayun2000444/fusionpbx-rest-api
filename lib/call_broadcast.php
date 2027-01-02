@@ -535,7 +535,7 @@ function broadcast_unanswered($database, $cause) {
 
 /**
  * Write down how one call ended. $call is the lead as it was read, with how its call ended: hangup_cause, billsec, duration,
- * xml_cdr_uuid, unanswered (see BROADCAST_UNANSWERED), overdue, and abandoned if somebody answered and nobody talked with them.
+ * xml_cdr_uuid, unanswered (see BROADCAST_UNANSWERED) and overdue.
  * Returns whether the lead still waited for this: a call placed in the meantime keeps its own state.
  */
 function broadcast_settle($database, $broadcast, $call) {
@@ -559,7 +559,7 @@ function broadcast_settle($database, $broadcast, $call) {
         "UPDATE v_call_broadcast_leads
          SET lead_status = :result, hangup_cause = :hangup, billsec = :billsec, call_duration = :duration, xml_cdr_uuid = :cdr,
              next_retry_at = " . ($result === 'retry_pending' ? "NOW() + make_interval(secs => $interval)" : "NULL") . ",
-             abandoned = " . (empty($call['abandoned']) ? "false" : "true") . ", update_date = NOW()
+             update_date = NOW()
          WHERE call_broadcast_lead_uuid = :lead AND lead_status = 'calling' AND attempts = :attempts
            AND call_uuid IS NOT DISTINCT FROM CAST(:call AS uuid)
          RETURNING call_broadcast_lead_uuid",

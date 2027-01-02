@@ -153,19 +153,27 @@ function campaign_report($database, $report) {
 
     $cause = isset($report->hangupCause) && preg_match('/\A[A-Z0-9_]{1,64}\z/', (string) rest_str($report->hangupCause))
         ? $report->hangupCause : 'NORMAL_UNSPECIFIED';
-    $seconds = function ($name) use ($report) { return isset($report->$name) && rest_is_uint($report->$name) ? intval($report->$name) : 0; };
-    $abandoned = isset($report->abandoned) && $report->abandoned === true;
-    $settled = broadcast_settle($database, $call, $call + array(
-        "hangup_cause" => $cause, "billsec" => $seconds('billsec'), "duration" => $seconds('duration'), "xml_cdr_uuid" => $call['call_uuid'],
-        "unanswered" => broadcast_unanswered($database, $cause), "overdue" => 0, "abandoned" => $abandoned
+    $talk = isset($report->billsec) && rest_is_uint($report->billsec) ? intval($report->billsec) : 0;
+    return broadcast_settle($database, $call, $call + array(
+        "hangup_cause" => $cause, "billsec" => $talk, "duration" => $talk, // the switch's own records have the same number in both, too
+        "xml_cdr_uuid" => $call['call_uuid'], "unanswered" => broadcast_unanswered($database, $cause), "overdue" => 0
     ));
-    if ($settled && $abandoned) {
-        $database->execute(
-            "UPDATE v_call_broadcasts SET broadcast_total_abandoned = COALESCE(broadcast_total_abandoned, 0) + 1 WHERE call_broadcast_uuid = :uuid",
-            array("uuid" => $call['call_broadcast_uuid'])
-        );
-    }
-    return $settled;
+}
+
+/**
+ * Somebody answered, and no agent talked with them. The record of the call does not say so. That is why this is written
+ * down after the result, whether RouteSphere has reported it or the clock has found the record first. Each call counts once.
+ */
+function campaign_abandoned($database, $report) {
+    $database->execute(
+        "WITH gone AS (
+             UPDATE v_call_broadcast_leads SET abandoned = true
+             WHERE call_broadcast_lead_uuid = :lead AND lead_status = 'answered' AND attempts = :attempt AND call_uuid = :call AND abandoned IS NOT TRUE
+             RETURNING call_broadcast_uuid)
+         UPDATE v_call_broadcasts b SET broadcast_total_abandoned = COALESCE(broadcast_total_abandoned, 0) + 1
+         FROM gone WHERE b.call_broadcast_uuid = gone.call_broadcast_uuid",
+        array("lead" => $report->lead, "attempt" => $report->attempt, "call" => $report->callUuid)
+    );
 }
 
 /**

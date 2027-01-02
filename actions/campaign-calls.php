@@ -4,7 +4,7 @@
  * two share the work. It asks when it hears that a campaign has changed, when the next calls of one are due, when a call
  * has ended, and once a minute in any case. All parts of the question may be left out:
  *
- *   results    [{lead, attempt, callUuid, hangupCause, billsec, duration, abandoned}]   calls that have ended
+ *   results    [{lead, attempt, callUuid, hangupCause, billsec, abandoned}]   calls that have ended
  *   giveBack   [{lead, attempt, callUuid}]    numbers that it does not call now: not an attempt
  *   canPlace   {campaign: how many}           how many numbers of a campaign it can call right now
  *   agents     [campaign]                     count the free agents of these; the dial ratio moves with it
@@ -31,7 +31,10 @@ function do_action($body) {
     if ($switch_error !== null) return $switch_error + array("code" => 503);
     routesphere_has_asked();
 
-    foreach (campaign_calls_in($body, 'results') as $report) campaign_report($database, $report);
+    foreach (campaign_calls_in($body, 'results') as $report) {
+        campaign_report($database, $report);
+        if (isset($report->abandoned) && $report->abandoned === true) campaign_abandoned($database, $report);
+    }
 
     $back = array();
     foreach (campaign_calls_in($body, 'giveBack') as $call) {
