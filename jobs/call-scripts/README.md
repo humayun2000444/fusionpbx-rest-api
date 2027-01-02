@@ -56,12 +56,11 @@ These texts do what the live ones do, faults included.
 
 ## Where the texts come from
 
-From one of the live servers, 2027-01-02, with addresses and keys taken out before they came here. Three things can therefore be different there:
+From one of the live servers, 2027-01-02, with addresses and keys taken out before they came here. Six are letter for letter as they run there. In
+the other three `--check` shows these differences:
 
-- `order-confirm-ivr.lua` plays 500 ms of silence before the message, so that the first word is not cut off. That number is from our notes. The
-  difference would show with `--check`.
 - a comment in `set_toll_allow.lua`.
-- the address and the key of the smart IVR, as said above.
+- the address and the key in the two scripts of the smart IVR, as said above.
 
 A `set_toll_allow.lua` from before 2026-12-04 has the database password in its text. Replace such a one with `--force`.
 The action `outbound-route-create` writes this file too when it is missing, with the same text: change both together.

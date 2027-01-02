@@ -7,7 +7,7 @@
 -- Channel variables (set by oc_originate in order-confirm-helper.php):
 --   oc_call_uuid, oc_domain_name, oc_support, oc_amd,
 --   oc_msg_b64, oc_confirm_b64, oc_cancel_b64   (playback specs, base64)
--- A playback spec is "file:/path.wav", "file_string://a.wav!b.wav"
+-- A playback spec is "file:/abs/path.wav", "file_string://a.wav!b.wav!..."
 -- (chained multi-segment prompt), or "flite:English text".
 
 -- ---------- tiny base64 decoder (no external deps) ----------
