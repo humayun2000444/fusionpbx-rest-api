@@ -12,6 +12,10 @@ B=${1:-$(ls -d /var/backups/fusionpbx-patches/*-boss-secretary 2>/dev/null | sor
 [ -n "$B" ] && [ -f "$B/source-path" ] || { echo "no backup found (${B:-none})"; exit 2; }
 LIVE=$(cat "$B/source-path")
 
+# somebody can have changed it since then: what is there now is kept
+KEPT=$B/before-rollback.lua
+if [ -f "$LIVE" ] && [ ! -e "$KEPT" ]; then cp -a "$LIVE" "$KEPT"; echo "what was there: $KEPT"; fi
+
 if [ -f "$B/boss-secretary-busy-check.lua" ]; then
     TMP=$(dirname "$LIVE")/.boss-secretary-busy-check.lua.old
     cp -a "$B/boss-secretary-busy-check.lua" "$TMP"

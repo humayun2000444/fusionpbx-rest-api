@@ -51,7 +51,7 @@ RouteSphere's `callflow-pbx/survey` says what it would do with each call.
 - It changes nothing and makes no login. The connection is read-only, a query ends after 10 seconds, and it waits 2 seconds for a lock. It takes a few seconds and reads no call records. On a server
   with a live copy of its database it can run there too.
 - **There are PINs in what comes out**, and keys that somebody wrote into the dialplan: it has `dialplan_xml` as it is stored, see above. from-dump.sh keeps them back as config-manager does. So send
-  it there through a pipe, as above, and it is never in a file. It does not write to a terminal.
+  it there through a pipe, as above, and it is never in a file. It does not write to a terminal, but through ssh it cannot see yours: without the pipe the PINs would stand on your screen.
 - The rest are the customers' settings, with names and phone numbers. Do not pass them on.
 - When something goes wrong on the way, the last line is missing, and from-dump.sh takes nothing.
 

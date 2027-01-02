@@ -5,9 +5,10 @@
 #   dump.sh | <config-manager>/tools/pbx-settings/from-dump.sh <folder>       or through ssh
 #
 # Run it as root on the server that has the database, with login.sh beside it. PGPORT names the database server when there is more than one.
-# It reads only, in a few seconds, and no call records. There are PINs in what comes out, so it does not write to a terminal.
+# It reads only, in a few seconds, and no call records. There are PINs in what comes out, so it does not write to a terminal. Through ssh it cannot see
+# one at your end: never leave out the pipe.
 set -euo pipefail
-[ $# = 0 ] || { sed -n '3,8s/^# \{0,1\}//p' "$0"; exit 1; }
+[ $# = 0 ] || { sed -n '3,9s/^# \{0,1\}//p' "$0"; exit 1; }
 . "$(dirname "$0")/login.sh"
 [ ! -t 1 ] || die "there are PINs in what comes out: send it into from-dump.sh, or into a file that only you can read"
 find_database
