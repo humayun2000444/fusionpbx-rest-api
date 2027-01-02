@@ -4,6 +4,7 @@ $required_params = array("queueName", "queueExtension");
 
 require_once dirname(__FILE__) . '/../lib/dialplan_cache.php';
 require_once dirname(__FILE__) . '/../lib/dialplan_details.php';
+require_once dirname(__FILE__) . '/../lib/queue_row.php';
 
 /**
  * The 400 reply for the first queue value that may not reach the dialplan XML,
@@ -223,10 +224,7 @@ function create_queue_dialplan($database, $dialplan_uuid, $domain_uuid, $domain_
     if (!empty($queue_cid_prefix)) {
         $steps[] = array('set', 'effective_caller_id_name=' . $queue_cid_prefix . '#${caller_id_name}');
     }
-    if (!empty($queue_greeting)) {
-        $steps[] = array('sleep', '1000');
-        $steps[] = array('playback', $queue_greeting);
-    }
+    $steps = array_merge($steps, queue_greeting_steps($database, $queue_greeting, $domain_name));
     if ((string) $queue_cc_exit_keys !== '') {    // "0" is a key, and for empty() it is nothing
         $steps[] = array('set', 'cc_exit_keys=' . $queue_cc_exit_keys);
     }
@@ -236,8 +234,7 @@ function create_queue_dialplan($database, $dialplan_uuid, $domain_uuid, $domain_
     // unreachable: "test@domain" while the loaded queue was "100@domain".
     $steps[] = array('callcenter', $queue_extension . '@' . $domain_name);
     if (!empty($queue_timeout_action)) {
-        $action_parts = explode(":", $queue_timeout_action, 2);
-        $steps[] = array($action_parts[0], $action_parts[1] ?? '');
+        $steps[] = queue_step_of($queue_timeout_action);
     }
     $steps[] = array('hangup', '');
     // preg_quote: an "extension" such as 1.* must not match every number

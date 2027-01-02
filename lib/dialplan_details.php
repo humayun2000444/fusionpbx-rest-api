@@ -29,3 +29,17 @@ function dialplan_details_write($database, $domain_uuid, $dialplan_uuid, $detail
         ));
     }
 }
+
+/** The detail rows that say the same as the XML of one entry, for dialplan_details_write. Each condition is a group of its own. */
+function dialplan_details_of($xml) {
+    $details = array();
+    $group = 0;
+    foreach (simplexml_load_string($xml, 'SimpleXMLElement', LIBXML_NONET)->condition as $condition) {
+        $group++;
+        $details[] = array('condition', (string) $condition['field'], (string) $condition['expression'], $group, isset($condition['break']) ? (string) $condition['break'] : null);
+        foreach ($condition->children() as $step) {
+            $details[] = array($step->getName(), (string) $step['application'], (string) $step['data'], $group);
+        }
+    }
+    return $details;
+}
