@@ -41,13 +41,23 @@ function campaign_tell_routesphere($database, $call_broadcast_uuid, $domain_uuid
     if (routesphere_may($database, $domain_uuid, 'broadcast')) routesphere_wake($call_broadcast_uuid);
 }
 
-function campaign_make_ticket($call_uuid) {
-    return trim((string) event_socket::api("hash insert/campaign/$call_uuid/waiting")) === '+OK';
-}
-
-/** True for one only, once. After that nobody places this call any more. */
-function campaign_take_ticket($call_uuid) {
-    return trim((string) event_socket::api("hash delete_ifmatch/campaign/$call_uuid/waiting")) === '+OK';
+/**
+ * Makes the tickets of these calls ('insert') or takes them away ('delete_ifmatch'), and returns the calls for which it
+ * has worked. A ticket can be taken away once. After that nobody else places the call.
+ *
+ * One command does it for a hundred calls, because a command takes about 40 ms, however short it is.
+ */
+function campaign_tickets($step, $call_uuids) {
+    $done = array();
+    foreach (array_chunk($call_uuids, 100) as $some) {
+        $said = explode("\n", trim((string) event_socket::api('eval ${hash(' . $step . '/campaign/'
+            . implode('/waiting)}${hash(' . $step . '/campaign/', $some) . '/waiting)}')));
+        if (count($said) !== count($some)) continue; // FreeSWITCH says one line for each
+        foreach ($some as $i => $call_uuid) {
+            if (trim($said[$i]) === '+OK') $done[] = $call_uuid;
+        }
+    }
+    return $done;
 }
 
 /**
@@ -63,19 +73,23 @@ function campaign_hand_out($database, $call_broadcast_uuid, $domain_uuid, $many)
          LIMIT " . intval($many),
         array("uuid" => $call_broadcast_uuid), "all"
     );
-    $calls = array();
+    $lead_of = array();
     foreach (is_array($leads) ? $leads : array() as $lead) {
-        if (broadcast_refuse_number($database, $lead)) continue;
-        $call_uuid = uuid();
-        if (!campaign_make_ticket($call_uuid)) break;
+        if (!broadcast_refuse_number($database, $lead)) $lead_of[uuid()] = $lead;
+    }
+    $calls = array();
+    $not_taken = array();
+    foreach (campaign_tickets('insert', array_keys($lead_of)) as $call_uuid) {
+        $lead = $lead_of[$call_uuid];
         $attempt = broadcast_take_lead($database, $lead, $lead['lead_status'], 0, $call_uuid);
         if ($attempt === null) {
-            campaign_take_ticket($call_uuid);
+            $not_taken[] = $call_uuid;
             continue;
         }
         $calls[] = array("lead" => $lead['call_broadcast_lead_uuid'], "attempt" => $attempt,
                          "number" => $lead['phone_number'], "callUuid" => $call_uuid);
     }
+    campaign_tickets('delete_ifmatch', $not_taken);
     return $calls;
 }
 
@@ -98,10 +112,9 @@ function campaign_take_back($database, $call_broadcast_uuid, $seconds = 0) {
            AND last_attempt_at <= NOW() - make_interval(secs => " . intval($seconds) . ")",
         array("uuid" => $call_broadcast_uuid), "all"
     );
-    foreach (is_array($calls) ? $calls : array() as $call) {
-        if (campaign_take_ticket($call['call_uuid'])) {
-            campaign_give_back($database, $call['call_broadcast_lead_uuid'], $call['attempts'], $call['call_uuid']);
-        }
+    $calls = is_array($calls) ? array_column($calls, null, 'call_uuid') : array();
+    foreach (campaign_tickets('delete_ifmatch', array_keys($calls)) as $call_uuid) {
+        campaign_give_back($database, $calls[$call_uuid]['call_broadcast_lead_uuid'], $calls[$call_uuid]['attempts'], $call_uuid);
     }
 }
 

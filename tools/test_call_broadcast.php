@@ -20,6 +20,8 @@ class event_socket {
     static $up = true; static $sent = array(); static $waiting = array(); static $live = array(); static $then = null; static $cancelled = null; static $agents = '';
     /** FreeSWITCH's own memory (mod_hash), and whether RouteSphere lives and has asked for the campaigns. */
     static $hash = array(); static $lives = false; static $asks = false;
+    /** How many questions it was asked, and whether its answers about the tickets are cut off. */
+    static $asked = 0; static $cut = false;
     static function create() { return new self; }
     function is_connected() { return self::$up; }
     static function command($cmd) {
@@ -32,6 +34,13 @@ class event_socket {
         return '+OK';
     }
     static function api($cmd) {
+        self::$asked++;
+        if (strpos($cmd, 'eval ${hash(insert/') === 0 || strpos($cmd, 'eval ${hash(delete_ifmatch/') === 0) {
+            $said = '';
+            foreach (explode('${hash(', substr($cmd, strlen('eval ${hash('))) as $one) { $said .= self::api('hash ' . substr($one, 0, -2)); self::$asked--; }
+            if (self::$then) { $f = self::$then; self::$then = null; $f(); } // what somebody does between the tickets and the marks
+            return self::$cut ? substr($said, 0, 4) : $said;
+        }
         if (strpos($cmd, 'uuid_exists ') === 0) return in_array(substr($cmd, 12), self::$live, true) ? 'true' : 'false';
         if ($cmd === 'callcenter_config queue list agents 3000@shop.example.com') return self::$agents;
         if ($cmd === 'eval ${expr(below(${strepoch()}-${hash(select/routesphere/alive)},15)*below(${strepoch()}-${hash(select/routesphere/campaigns)},150))}') return self::$lives && self::$asks ? '1' : '';
@@ -347,7 +356,7 @@ $may = function ($words, $on = 'true', $domain = null) use ($D) {
 $ask = function ($question = array()) { $r = act_campaign_calls(json_decode(json_encode($question + array("action" => "campaign-calls")))); return isset($r['campaigns']) ? $r['campaigns'] : $r; };
 $give = function ($u, $many, $more = array()) use ($ask) { $r = $ask(array("canPlace" => array($u => $many)) + $more); return $r[0]['calls']; };
 /** RouteSphere places a call: it takes the ticket. */
-$place = function ($call) { return campaign_take_ticket($call['callUuid']); };
+$place = function ($call) { return event_socket::api("hash delete_ifmatch/campaign/$call[callUuid]/waiting") === "+OK\n"; };
 $ended = function ($call, $cause, $talk = 0, $abandoned = false) { return array("lead" => $call['lead'], "attempt" => $call['attempt'], "callUuid" => $call['callUuid'], "hangupCause" => $cause, "billsec" => $talk, "abandoned" => $abandoned); };
 /** The record of a call of RouteSphere: it has the id of the call. */
 $its_record = function ($call, $talk, $cause = 'NORMAL_CLEARING') use ($D) {
@@ -397,6 +406,17 @@ $u = campaign(array($a), array("broadcast_caller_id_name" => "x")); act_start(bo
 is("$zone: a value that could inject is not given away", array($ask(array("canPlace" => array($u => 1))), leads()), array(array(), array($a => 'pending/0')));
 $u = campaign(array($a), array("broadcast_destination_type" => "playback", "broadcast_destination_data" => "eid offer.wav", "broadcast_pacing_mode" => "predictive")); act_start(body($u)); $x = $ask()[0];
 is("$zone: a recording, which needs no agents", array($x['recording'], $x['predictive']), array(settings::$dir . '/shop.example.com/eid offer.wav', false));
+
+$many = array_map(function ($i) { return sprintf('0171%07d', $i); }, range(1, 230)); $u = campaign($many); act_start(body($u)); event_socket::$hash = array();
+event_socket::$asked = 0; $give($u, 1); $one = event_socket::$asked; event_socket::$asked = 0; $calls = $give($u, 229); $all = event_socket::$asked;
+is("$zone: 229 numbers need two commands more than one", array($all - $one, count($calls), count(array_unique(array_column($calls, 'callUuid'))), count(event_socket::$hash), q("SELECT COUNT(*) AS n FROM v_call_broadcast_leads WHERE lead_status = 'calling' AND call_uuid = xml_cdr_uuid", array(), 'row')['n']), array(2, 229, 229, 230, 230));
+array_map($place, array_slice($calls, 0, 150)); event_socket::$asked = 0; act_pause(body($u));
+is("$zone: and to take back what is left", array(event_socket::$asked < 10, event_socket::$hash, q("SELECT lead_status, COUNT(*) AS n FROM v_call_broadcast_leads GROUP BY lead_status ORDER BY lead_status")), array(true, array(), array(array("lead_status" => 'calling', "n" => 150), array("lead_status" => 'pending', "n" => 80))));
+$u = campaign(array($a, $b, $c)); act_start(body($u)); event_socket::$cut = true;
+is("$zone: an answer about the tickets that is cut off: nobody is called", array($give($u, 3), leads()), array(array(), array($a => 'pending/0', $b => 'pending/0', $c => 'pending/0')));
+event_socket::$cut = false; is("$zone: and they come with the next question", $numbers($give($u, 3)), array($a, $b, $c));
+$u = campaign(array($a, $b)); act_start(body($u)); event_socket::$hash = array(); event_socket::$then = function () use ($a) { q("UPDATE v_call_broadcast_leads SET lead_status = 'skipped' WHERE phone_number = :p", array("p" => $a)); };
+$calls = $give($u, 2); is("$zone: a number that somebody takes away in that moment is not called, and has no ticket", array($numbers($calls), array_keys(event_socket::$hash)), array(array($b), array_column($calls, 'callUuid')));
 
 // ---- results, retries, the end
 $u = campaign(array($a, $b, $c, $e, $f)); act_start(body($u)); $calls = $give($u, 4); array_map($place, $calls); pass(100);

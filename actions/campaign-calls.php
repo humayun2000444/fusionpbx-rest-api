@@ -37,8 +37,9 @@ function do_action($body) {
     }
 
     $back = array();
-    foreach (campaign_calls_in($body, 'giveBack') as $call) {
-        campaign_take_ticket($call->callUuid);
+    $not_called = campaign_calls_in($body, 'giveBack');
+    campaign_tickets('delete_ifmatch', array_column($not_called, 'callUuid'));
+    foreach ($not_called as $call) {
         $uuid = campaign_give_back($database, $call->lead, $call->attempt, $call->callUuid);
         if ($uuid !== null) $back[$uuid] = true;
     }
