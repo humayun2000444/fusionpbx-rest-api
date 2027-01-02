@@ -76,8 +76,10 @@ function do_action($body) {
                 return array("error" => "The call is not connected yet", "uuid" => $call_uuid);
             }
             $conf_name = "conf_" . substr(str_replace("-", "", $call_uuid), 0, 8);
-            $transfer_result = event_socket::api("uuid_transfer " . $call_uuid . " -both conference:" . $conf_name . "@default+flags{mintwo} inline");
-            usleep(500000);
+            $transfer_result = both_into_conference($call_uuid, $conf_name);
+            if ($transfer_result === "") {
+                return array("error" => "Call not found or no longer active", "uuid" => $call_uuid);
+            }
         }
 
         // Answers when the third party has answered, or not in time
@@ -98,6 +100,41 @@ function do_action($body) {
     } catch (Exception $e) {
         return array("error" => "Error creating conference: " . $e->getMessage());
     }
+}
+
+/**
+ * Moves both sides of a call into the conference and waits until they are there. FreeSWITCH's answer; "" = one of them has hung up meanwhile, so the call is over.
+ *
+ * Not with uuid_transfer's "-both": that moves the other side first. Now and then this side notices that its bridge is over before its own turn has come, goes to the end of its dialplan and hangs up,
+ * and the other side stays in the conference alone until it hangs up itself. So this side is told beforehand where it goes when its bridge is over, and then only the other side is moved.
+ */
+function both_into_conference($call_uuid, $conf_name) {
+    $room = "conference:" . $conf_name . "@default+flags{mintwo}";
+    $other_uuid = trim((string) event_socket::api("uuid_getvar " . $call_uuid . " bridge_to"));
+    if (!rest_is_uuid($other_uuid)) { // it talks to nobody at the moment
+        $result = trim((string) event_socket::api("uuid_transfer " . $call_uuid . " " . $room . " inline"));
+        usleep(500000);
+        return $result;
+    }
+    // "^^|" makes "|" the separator, because there is a ":" in the first part
+    $then = "^^|" . $room . "|inline";
+    event_socket::api("uuid_setvar_multi " . $call_uuid . " park_after_bridge=;exec_after_bridge_app=;transfer_after_bridge=" . $then . ";transfer_after_early_bridge=" . $then);
+    $result = trim((string) event_socket::api("uuid_transfer " . $other_uuid . " " . $room . " inline"));
+    for ($tries = 0; $tries < 20; $tries++) {
+        usleep(100000);
+        $who_is_there = (string) event_socket::api("conference " . $conf_name . " list");
+        if (strpos($who_is_there, $call_uuid) !== false && strpos($who_is_there, $other_uuid) !== false) {
+            break;
+        }
+        foreach (array($call_uuid => $other_uuid, $other_uuid => $call_uuid) as $leg => $who_is_left) {
+            if (trim((string) event_socket::api("uuid_exists " . $leg)) === "false") {
+                // Alone it would stay there: the conference ends when one of two goes, but there never were two
+                event_socket::api("uuid_kill " . $who_is_left);
+                return "";
+            }
+        }
+    }
+    return $result;
 }
 
 /** The domain that a call belongs to, by the rule of active-call-list.php; "" when none can be told */
