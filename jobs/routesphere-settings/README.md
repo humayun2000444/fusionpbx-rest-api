@@ -40,6 +40,21 @@ Run it as root on the server that has FusionPBX's database, from any folder:
   in it (recordings, eavesdrop, wake-up call). config-manager reads that text and passes on only the conditions, the names of the
   applications, and where a call is sent. Keep the password file as safe as the other passwords.
 
+## All of it at once, without the login: `dump.sh`
+
+Before a server gets a config-manager we want to know what RouteSphere would do with the calls of its domains. `dump.sh` writes out what the login could read, of all domains, one line of JSON for each
+row. It takes the list of columns from `login.sh`, so that has to lie beside it. config-manager's `tools/pbx-settings/from-dump.sh` makes of it what config-manager itself would give out, and
+RouteSphere's `callflow-pbx/survey` says what it would do with each call.
+
+    ssh <server> "sudo bash <this folder>/dump.sh" | <config-manager>/tools/pbx-settings/from-dump.sh <empty folder>
+
+- It changes nothing and makes no login. The connection is read-only, a query ends after 10 seconds, and it waits 2 seconds for a lock. It takes a few seconds and reads no call records. On a server
+  with a live copy of its database it can run there too.
+- **There are PINs in what comes out**, and keys that somebody wrote into the dialplan: it has `dialplan_xml` as it is stored, see above. from-dump.sh keeps them back as config-manager does. So send
+  it there through a pipe, as above, and it is never in a file. It does not write to a terminal.
+- The rest are the customers' settings, with names and phone numbers. Do not pass them on.
+- When something goes wrong on the way, the last line is missing, and from-dump.sh takes nothing.
+
 ## Another table or column
 
 Add it to the list in `login.sh` and run `create` again. config-manager passes on what the login may read, so it needs no change.

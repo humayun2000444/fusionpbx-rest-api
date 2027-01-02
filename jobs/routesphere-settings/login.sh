@@ -130,6 +130,8 @@ remove() {
     echo "the login $ROLE is gone. Delete its password file yourself."
 }
 
+[ "${BASH_SOURCE[0]:-$0}" = "$0" ] || return 0       # dump.sh takes the list and find_database from here
+
 case "${1:-}:$#" in
     show:1)   find_database; show ;;
     create:2) find_database; create "$2" ;;
