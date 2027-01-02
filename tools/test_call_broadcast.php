@@ -123,15 +123,15 @@ function body($u) { global $D; return (object) array("callBroadcastUuid" => $u, 
 function pass($seconds) {
     foreach (array('last_attempt_at', 'next_retry_at', 'update_date') as $c) q("UPDATE v_call_broadcast_leads SET $c = $c - make_interval(secs => $seconds)");
     foreach (array('broadcast_last_run', 'update_date') as $c) q("UPDATE v_call_broadcasts SET $c = $c - make_interval(secs => $seconds)");
-    q("UPDATE v_xml_cdr SET start_stamp = start_stamp - make_interval(secs => $seconds)");
+    q("UPDATE v_xml_cdr SET start_stamp = start_stamp - make_interval(secs => $seconds), end_stamp = end_stamp - make_interval(secs => $seconds)");
     foreach (event_socket::$waiting as $k => $w) event_socket::$waiting[$k]['delay'] -= $seconds;
     event_socket::$waiting = array_values(array_filter(event_socket::$waiting, function ($w) { return $w['delay'] > 0; }));
 }
 /** A call record: $ago seconds old, to this number (or from it, when inbound or the leg to the queue). */
 function record($phone, $ago, $talk, $cause = 'NORMAL_CLEARING', $direction = 'outbound') {
     global $D; $out = $direction === 'outbound';
-    q("INSERT INTO v_xml_cdr (xml_cdr_uuid, domain_uuid, direction, caller_id_number, destination_number, start_stamp, billsec, duration, hangup_cause)
-       VALUES (:u, :d, :dir, :c, :n, NOW() - make_interval(secs => $ago), :b, :t, :h)",
+    q("INSERT INTO v_xml_cdr (xml_cdr_uuid, domain_uuid, direction, caller_id_number, destination_number, start_stamp, end_stamp, billsec, duration, hangup_cause)
+       VALUES (:u, :d, :dir, :c, :n, NOW() - make_interval(secs => $ago), NOW() - make_interval(secs => $ago - $talk - 5), :b, :t, :h)",
       array("u" => uuid(), "d" => $D, "dir" => $direction, "c" => $out ? '09600000001' : $phone, "n" => $out ? $phone : '7801', "b" => $talk, "t" => $talk + 5, "h" => $cause));
 }
 function leads() {
@@ -493,6 +493,10 @@ pass(200); record($b, 190, 5); record($c, 190, 6); minute(); is("$zone: and it e
 is("$zone: nobody left", act_retry(body($u))['retried'], 0);
 is("$zone: which does not wake the campaign", status(), 'completed');
 q("UPDATE v_call_broadcasts SET broadcast_status = 'paused'"); is("$zone: not while paused", act_retry(body($u))['success'], false);
+$u = campaign(array($a), array("broadcast_retry_enabled" => "false")); act_start(body($u)); pass(9);
+record($a, 6, 0, 'USER_BUSY'); record($a, 6, 0, 'USER_BUSY', 'local'); q("UPDATE v_xml_cdr SET start_stamp = date_trunc('second', start_stamp), end_stamp = date_trunc('second', start_stamp)");
+minute(); act_retry(body($u)); pass(4); minute(); $while_it_rings = leads()[$a];
+record($a, 1, 3); minute(); is("$zone: seconds after the first call: its two records are not those of the second one", array($while_it_rings, leads()[$a]), array('calling/2/USER_BUSY', 'answered/2/3s/NORMAL_CLEARING'));
 
 // ---- the clock
 $at = function ($minutes) { return q("SELECT CAST(NOW() AT TIME ZONE 'Asia/Dhaka' - make_interval(mins => $minutes) AS time(0)) AS t, CAST(NOW() AT TIME ZONE 'Asia/Dhaka' AS date) AS d, to_char(NOW() AT TIME ZONE 'Asia/Dhaka', 'dy') AS day", array(), 'row'); };

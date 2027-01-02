@@ -586,15 +586,16 @@ function broadcast_settle($database, $broadcast, $call) {
 function broadcast_sync_leads($database, $broadcast) {
     $synced = campaign_sync($database, $broadcast);
 
-    // A call to the same number weeks later is not this one
+    // A call to the same number weeks later is not this one, and neither is the attempt before: somebody can click on Retry a
+    // few seconds after it. The lead still names the record of that attempt, and this one began after its end.
     $late = "make_interval(secs => " . BROADCAST_OVERDUE . ")";
 
     $ended = $database->select(
         "WITH placed AS (
-             SELECT call_broadcast_lead_uuid, phone_number, attempts, max_attempts, last_attempt_at, call_uuid
-             FROM v_call_broadcast_leads
-             WHERE call_broadcast_uuid = :uuid AND lead_status = 'calling' AND last_attempt_at <= NOW()
-               AND (call_uuid = xml_cdr_uuid) IS NOT TRUE
+             SELECT l.call_broadcast_lead_uuid, l.phone_number, l.attempts, l.max_attempts, l.last_attempt_at, l.call_uuid, b.end_stamp AS end_before
+             FROM v_call_broadcast_leads l LEFT JOIN v_xml_cdr b ON b.xml_cdr_uuid = l.xml_cdr_uuid
+             WHERE l.call_broadcast_uuid = :uuid AND l.lead_status = 'calling' AND l.last_attempt_at <= NOW()
+               AND (l.call_uuid = l.xml_cdr_uuid) IS NOT TRUE
          ), ended AS (
              SELECT xml_cdr_uuid, direction, caller_id_number, destination_number, hangup_cause, billsec, duration, start_stamp
              FROM v_xml_cdr
@@ -605,10 +606,12 @@ function broadcast_sync_leads($database, $broadcast) {
              SELECT p.*, r.xml_cdr_uuid, r.hangup_cause, r.billsec, r.duration, r.start_stamp
              FROM placed p JOIN ended r ON r.destination_number = p.phone_number
              WHERE r.start_stamp >= p.last_attempt_at - INTERVAL '10 seconds' AND r.start_stamp < p.last_attempt_at + $late
+               AND (r.start_stamp > p.end_before) IS NOT FALSE
              UNION ALL
              SELECT p.*, r.xml_cdr_uuid, r.hangup_cause, r.billsec, r.duration, r.start_stamp
              FROM placed p JOIN ended r ON r.caller_id_number = p.phone_number
              WHERE r.start_stamp >= p.last_attempt_at - INTERVAL '10 seconds' AND r.start_stamp < p.last_attempt_at + $late
+               AND (r.start_stamp > p.end_before) IS NOT FALSE
                AND r.direction IS DISTINCT FROM 'inbound'
          )
          SELECT DISTINCT ON (call_broadcast_lead_uuid)
