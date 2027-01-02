@@ -3,6 +3,7 @@
 $required_params = array("queueName", "queueExtension");
 
 require_once dirname(__FILE__) . '/../lib/dialplan_cache.php';
+require_once dirname(__FILE__) . '/../lib/dialplan_details.php';
 
 /**
  * The 400 reply for the first queue value that may not reach the dialplan XML,
@@ -217,6 +218,31 @@ function do_action($body) {
 }
 
 function create_queue_dialplan($database, $dialplan_uuid, $domain_uuid, $domain_name, $queue_name, $queue_extension, $queue_uuid, $queue_cid_prefix = '', $queue_greeting = '', $queue_cc_exit_keys = '', $queue_timeout_action = '') {
+    // The steps for a caller. The XML and the detail rows are both made of them.
+    $steps = array(array('answer', ''), array('set', 'hangup_after_bridge=true'));
+    if (!empty($queue_cid_prefix)) {
+        $steps[] = array('set', 'effective_caller_id_name=' . $queue_cid_prefix . '#${caller_id_name}');
+    }
+    if (!empty($queue_greeting)) {
+        $steps[] = array('sleep', '1000');
+        $steps[] = array('playback', $queue_greeting);
+    }
+    if ((string) $queue_cc_exit_keys !== '') {    // "0" is a key, and for empty() it is nothing
+        $steps[] = array('set', 'cc_exit_keys=' . $queue_cc_exit_keys);
+    }
+    // mod_callcenter knows a FusionPBX queue as <EXTENSION>@<domain> (that is
+    // what callcenter.conf is generated with, and what FusionPBX's own queue
+    // page writes). The NAME here made every queue created through the API
+    // unreachable: "test@domain" while the loaded queue was "100@domain".
+    $steps[] = array('callcenter', $queue_extension . '@' . $domain_name);
+    if (!empty($queue_timeout_action)) {
+        $action_parts = explode(":", $queue_timeout_action, 2);
+        $steps[] = array($action_parts[0], $action_parts[1] ?? '');
+    }
+    $steps[] = array('hangup', '');
+    // preg_quote: an "extension" such as 1.* must not match every number
+    $pattern = '^' . preg_quote($queue_extension, '/') . '$';
+
     // Build dialplan_xml exactly like FusionPBX GUI does
     // Every value is escaped; the ones that run or play were checked in do_action.
     $xml = '<extension name="' . rest_xml($queue_name) . '" continue="false" uuid="' . rest_xml($dialplan_uuid) . '">' . "\n";
@@ -227,36 +253,10 @@ function create_queue_dialplan($database, $dialplan_uuid, $domain_uuid, $domain_
     $xml .= '	</condition>' . "\n";
 
     // Group 2: Main condition + actions
-    // preg_quote: an "extension" such as 1.* must not match every number
-    $xml .= '	<condition field="destination_number" expression="^' . rest_xml(preg_quote($queue_extension, '/')) . '$">' . "\n";
-    $xml .= '		<action application="answer" data=""/>' . "\n";
-    $xml .= '		<action application="set" data="hangup_after_bridge=true"/>' . "\n";
-
-    if (!empty($queue_cid_prefix)) {
-        $xml .= '		<action application="set" data="effective_caller_id_name=' . rest_xml($queue_cid_prefix) . '#${caller_id_name}"/>' . "\n";
+    $xml .= '	<condition field="destination_number" expression="' . rest_xml($pattern) . '">' . "\n";
+    foreach ($steps as $step) {
+        $xml .= '		<action application="' . rest_xml($step[0]) . '" data="' . rest_xml($step[1]) . '"/>' . "\n";
     }
-
-    if (!empty($queue_greeting)) {
-        $xml .= '		<action application="sleep" data="1000"/>' . "\n";
-        $xml .= '		<action application="playback" data="' . rest_xml($queue_greeting) . '"/>' . "\n";
-    }
-
-    if (!empty($queue_cc_exit_keys)) {
-        $xml .= '		<action application="set" data="cc_exit_keys=' . rest_xml($queue_cc_exit_keys) . '"/>' . "\n";
-    }
-
-    // mod_callcenter knows a FusionPBX queue as <EXTENSION>@<domain> (that is
-    // what callcenter.conf is generated with, and what FusionPBX's own queue
-    // page writes). The NAME here made every queue created through the API
-    // unreachable: "test@domain" while the loaded queue was "100@domain".
-    $xml .= '		<action application="callcenter" data="' . rest_xml($queue_extension . '@' . $domain_name) . '"/>' . "\n";
-
-    if (!empty($queue_timeout_action)) {
-        $action_parts = explode(":", $queue_timeout_action, 2);
-        $xml .= '		<action application="' . rest_xml($action_parts[0]) . '" data="' . rest_xml($action_parts[1] ?? '') . '"/>' . "\n";
-    }
-
-    $xml .= '		<action application="hangup" data=""/>' . "\n";
     $xml .= '	</condition>' . "\n";
     $xml .= '</extension>';
 
@@ -281,65 +281,15 @@ function create_queue_dialplan($database, $dialplan_uuid, $domain_uuid, $domain_
         "dialplan_xml" => $xml
     ));
 
-    // Also insert dialplan details for FusionPBX UI compatibility
-    $y = 1;
-
-    // Detail: CID name condition (group 1)
-    $database->execute("INSERT INTO v_dialplan_details (dialplan_detail_uuid, domain_uuid, dialplan_uuid,
-        dialplan_detail_tag, dialplan_detail_type, dialplan_detail_data, dialplan_detail_break,
-        dialplan_detail_group, dialplan_detail_order)
-        VALUES (:uuid, :domain_uuid, :dialplan_uuid, 'condition', '\${caller_id_name}', '^([^#]+#)(.*)$', 'never', '1', :ord)",
-        array("uuid" => uuid(), "domain_uuid" => $domain_uuid, "dialplan_uuid" => $dialplan_uuid, "ord" => $y * 10));
-    $y++;
-
-    // Detail: CID name set action (group 1)
-    $database->execute("INSERT INTO v_dialplan_details (dialplan_detail_uuid, domain_uuid, dialplan_uuid,
-        dialplan_detail_tag, dialplan_detail_type, dialplan_detail_data,
-        dialplan_detail_group, dialplan_detail_order)
-        VALUES (:uuid, :domain_uuid, :dialplan_uuid, 'action', 'set', 'caller_id_name=\$2', '1', :ord)",
-        array("uuid" => uuid(), "domain_uuid" => $domain_uuid, "dialplan_uuid" => $dialplan_uuid, "ord" => $y * 10));
-    $y++;
-
-    // Detail: destination_number condition (group 2)
-    $database->execute("INSERT INTO v_dialplan_details (dialplan_detail_uuid, domain_uuid, dialplan_uuid,
-        dialplan_detail_tag, dialplan_detail_type, dialplan_detail_data,
-        dialplan_detail_group, dialplan_detail_order)
-        VALUES (:uuid, :domain_uuid, :dialplan_uuid, 'condition', 'destination_number', :pattern, '2', :ord)",
-        array("uuid" => uuid(), "domain_uuid" => $domain_uuid, "dialplan_uuid" => $dialplan_uuid,
-              "pattern" => '^' . preg_quote($queue_extension, '/') . '$', "ord" => $y * 10));
-    $y++;
-
-    // Detail: answer (group 2)
-    $database->execute("INSERT INTO v_dialplan_details (dialplan_detail_uuid, domain_uuid, dialplan_uuid,
-        dialplan_detail_tag, dialplan_detail_type, dialplan_detail_data,
-        dialplan_detail_group, dialplan_detail_order)
-        VALUES (:uuid, :domain_uuid, :dialplan_uuid, 'action', 'answer', '', '2', :ord)",
-        array("uuid" => uuid(), "domain_uuid" => $domain_uuid, "dialplan_uuid" => $dialplan_uuid, "ord" => $y * 10));
-    $y++;
-
-    // Detail: hangup_after_bridge (group 2)
-    $database->execute("INSERT INTO v_dialplan_details (dialplan_detail_uuid, domain_uuid, dialplan_uuid,
-        dialplan_detail_tag, dialplan_detail_type, dialplan_detail_data,
-        dialplan_detail_group, dialplan_detail_order)
-        VALUES (:uuid, :domain_uuid, :dialplan_uuid, 'action', 'set', 'hangup_after_bridge=true', '2', :ord)",
-        array("uuid" => uuid(), "domain_uuid" => $domain_uuid, "dialplan_uuid" => $dialplan_uuid, "ord" => $y * 10));
-    $y++;
-
-    // Detail: callcenter action (group 2)
-    $database->execute("INSERT INTO v_dialplan_details (dialplan_detail_uuid, domain_uuid, dialplan_uuid,
-        dialplan_detail_tag, dialplan_detail_type, dialplan_detail_data,
-        dialplan_detail_group, dialplan_detail_order)
-        VALUES (:uuid, :domain_uuid, :dialplan_uuid, 'action', 'callcenter', :queue_id, '2', :ord)",
-        array("uuid" => uuid(), "domain_uuid" => $domain_uuid, "dialplan_uuid" => $dialplan_uuid,
-              "queue_id" => $queue_extension . '@' . $domain_name, "ord" => $y * 10));
-    $y++;
-
-    // Detail: hangup (group 2)
-    $database->execute("INSERT INTO v_dialplan_details (dialplan_detail_uuid, domain_uuid, dialplan_uuid,
-        dialplan_detail_tag, dialplan_detail_type, dialplan_detail_data,
-        dialplan_detail_group, dialplan_detail_order)
-        VALUES (:uuid, :domain_uuid, :dialplan_uuid, 'action', 'hangup', '', '2', :ord)",
-        array("uuid" => uuid(), "domain_uuid" => $domain_uuid, "dialplan_uuid" => $dialplan_uuid, "ord" => $y * 10));
+    // The same as detail rows, for FusionPBX's page
+    $details = array(
+        array('condition', '${caller_id_name}', '^([^#]+#)(.*)$', 1, 'never'),
+        array('action', 'set', 'caller_id_name=$2', 1),
+        array('condition', 'destination_number', $pattern, 2));
+    foreach ($steps as $step) {
+        $details[] = array('action', $step[0], $step[1], 2);
+    }
+    dialplan_details_write($database, $domain_uuid, $dialplan_uuid, $details);
 
     dialplan_cache_clear($domain_name);
 }

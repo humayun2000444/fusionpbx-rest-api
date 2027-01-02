@@ -69,10 +69,11 @@ function generate_dialplan_xml($dialplan_uuid, $dialplan_name, $dialplan_continu
 
             $field = rest_xml($cond['dialplan_detail_type']);
             $expression = rest_xml($cond['dialplan_detail_data']);
+            $break = empty($cond['dialplan_detail_break']) ? '' : ' break="' . rest_xml($cond['dialplan_detail_break']) . '"';
 
             if ($is_last_condition && count($group_actions) > 0) {
                 // Last condition contains the actions
-                $xml .= "\t" . '<condition field="' . $field . '" expression="' . $expression . '">' . "\n";
+                $xml .= "\t" . '<condition field="' . $field . '" expression="' . $expression . '"' . $break . '>' . "\n";
 
                 // Add actions
                 foreach ($group_actions as $action) {
@@ -80,7 +81,8 @@ function generate_dialplan_xml($dialplan_uuid, $dialplan_name, $dialplan_continu
                     $data = rest_xml($action['dialplan_detail_data']);
                     $inline = $action['dialplan_detail_inline'];
 
-                    $action_xml = "\t\t" . '<action application="' . $app . '" data="' . $data . '"';
+                    $tag = $action['dialplan_detail_tag'] == 'anti-action' ? 'anti-action' : 'action';
+                    $action_xml = "\t\t" . '<' . $tag . ' application="' . $app . '" data="' . $data . '"';
                     if ($inline == 'true') {
                         $action_xml .= ' inline="true"';
                     }
@@ -91,7 +93,7 @@ function generate_dialplan_xml($dialplan_uuid, $dialplan_name, $dialplan_continu
                 $xml .= "\t" . '</condition>' . "\n";
             } else {
                 // Standalone condition (no actions)
-                $xml .= "\t" . '<condition field="' . $field . '" expression="' . $expression . '"/>' . "\n";
+                $xml .= "\t" . '<condition field="' . $field . '" expression="' . $expression . '"' . $break . '/>' . "\n";
             }
         }
     }
