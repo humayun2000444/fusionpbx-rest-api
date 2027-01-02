@@ -106,6 +106,18 @@ if (!function_exists('broadcast_default_toll_allow')) {
     }
 }
 
+if (!function_exists('broadcast_ensure_dialer')) {
+    /** The dialer, which paces the predictive campaigns, is started when it does not run. Returns whether it had to be. */
+    function broadcast_ensure_dialer() {
+        $pid_file = '/var/run/fusionpbx/dialer.pid';
+        $pid = file_exists($pid_file) ? trim(file_get_contents($pid_file)) : '';
+        if ($pid && file_exists("/proc/$pid")) return false;
+        $dialer_script = '/var/www/fusionpbx/app/rest_api/actions/call-broadcast-dialer.php';
+        exec("nohup php $dialer_script > /dev/null 2>&1 &");
+        return true;
+    }
+}
+
 /**
  * What all calls of one campaign have in common, checked before any of it goes into
  * a command. Returns array('error' => ...) when the campaign cannot be dialled.
@@ -149,6 +161,8 @@ function broadcast_call_plan($database, $broadcast, $domain_uuid, $domain_name) 
         }
     }
 
+    $avmd = isset($broadcast['broadcast_avmd']) && $broadcast['broadcast_avmd'] == "true";
+
     return array(
         "call_broadcast_uuid" => $broadcast['call_broadcast_uuid'],
         "domain_uuid" => $domain_uuid,
@@ -157,18 +171,31 @@ function broadcast_call_plan($database, $broadcast, $domain_uuid, $domain_name) 
         "caller_ids" => $caller_ids,
         "accountcode" => $text('broadcast_accountcode', $domain_name),
         "toll_allow" => $toll_allow,
-        "avmd" => isset($broadcast['broadcast_avmd']) && $broadcast['broadcast_avmd'] == "true",
+        "avmd" => $avmd,
         "destination" => $destination,
         "playback_file" => $playback_file,
         // Where the answered leg goes: a dialplan destination, or the recording.
         // ${broadcast_audio_file} is expanded by FreeSWITCH when the application
         // runs, which keeps a filename containing spaces off the originate command
         // line, where it would be split as an argument.
-        "target" => $playback_file !== '' ? '&playback(${broadcast_audio_file})' : $destination . " XML " . $domain_name,
+        "target" => broadcast_target($playback_file !== '', $destination, $domain_name, $avmd),
         "start_seconds" => $number('broadcast_start_time', 3),
         "concurrent" => $number('broadcast_concurrent_limit', 5),
         "spacing" => $number('broadcast_timeout', 30)
     );
+}
+
+/**
+ * Where a call goes when somebody has answered: the second half of an originate command.
+ *
+ * $wait_for_silence = not before they have stopped talking. A person says "Hello?" and waits, a machine plays a long
+ * greeting. So it takes half a second of silence after some sound, or four seconds in all. This has to be a step of
+ * the call. As "execute_on_answer" it ran beside the recording, and in the end the customer heard nothing of it.
+ */
+function broadcast_target($playback, $destination, $domain_name, $wait_for_silence) {
+    $to = strpos($destination, ' ') === false ? "$destination XML $domain_name" : $destination;
+    if (!$wait_for_silence) return $playback ? '&playback(${broadcast_audio_file})' : $to;
+    return "'m:^:wait_for_silence:200 25 3 4000^" . ($playback ? 'playback:${broadcast_audio_file}' : "transfer:$to") . "' inline";
 }
 
 /**
@@ -180,10 +207,13 @@ function broadcast_call_command($plan, $phone, $delay) {
     // For outbound broadcast:
     //   origination_caller_id = what the called party sees (the company's number)
     //   caller_id = what shows in the call center queue (the number being called)
+    //   caller_destination = whom the company called, for the call record. Never as destination_number: that is what
+    //   the dialplan asks for the extension that a call goes to, and a variable of that name comes first. With the
+    //   customer's number in it there was no such extension, and the call ended as soon as the customer had answered
     // The ^^: prefix exports the variables through all legs, including loopback
     $vars = "^^:ignore_early_media=true:ignore_display_updates=true:sip_cid_type=none";
     $vars .= ":origination_number=" . $phone;
-    $vars .= ":destination_number=" . $phone;
+    $vars .= ":caller_destination=" . $phone;
     $vars .= ":origination_caller_id_name='" . $plan['caller_id_name'] . "'";
     $vars .= ":origination_caller_id_number=" . $plan['caller_ids'][array_rand($plan['caller_ids'])];
     $vars .= ":caller_id_number=" . $phone;
@@ -200,15 +230,6 @@ function broadcast_call_command($plan, $phone, $delay) {
     }
     if (!empty($plan['toll_allow'])) {
         $vars .= ":toll_allow='" . $plan['toll_allow'] . "'";
-    }
-    if ($plan['avmd']) {
-        // Answering machine detection by silence. Human: says "Hello?", then waits (quick silence).
-        // Machine: plays a long greeting. Parameters: silence_thresh silence_hits listen_hits timeout_ms
-        if ($plan['playback_file'] === '') {
-            // quoted: "<extension> XML <context>" holds spaces, which would split the originate arguments
-            $vars .= ":amd_destination='" . $plan['destination'] . "'";
-        }
-        $vars .= ":execute_on_answer='wait_for_silence 200 25 3 4000'";
     }
     return "bgapi sched_api +" . $delay . " " . $plan['call_broadcast_uuid'] . " bgapi originate "
         . "{" . $vars . "}loopback/" . $phone . "/" . $plan['domain_name'] . " " . $plan['target'];
@@ -250,6 +271,13 @@ function broadcast_leads_now() {
              FROM v_call_broadcast_leads) AS leads";
 }
 
+/** How many numbers of the campaign wait for their first call. */
+function broadcast_waiting($database, $call_broadcast_uuid) {
+    $row = $database->select("SELECT COUNT(*) AS waiting FROM " . broadcast_leads_now() . "
+        WHERE call_broadcast_uuid = :uuid AND lead_status = 'pending'", array("uuid" => $call_broadcast_uuid), "row");
+    return empty($row) ? 0 : intval($row['waiting']);
+}
+
 /**
  * Leave out the numbers of the company's Do Not Disturb list: "we will not call them".
  *
@@ -278,6 +306,24 @@ function broadcast_skip_blocked($database, $call_broadcast_uuid, $domain_uuid) {
                            AND (l.phone_number LIKE b.number || '%' OR l.phone_number LIKE b.whole || '%')))",
         array("uuid" => $call_broadcast_uuid, "domain_uuid" => $domain_uuid)
     );
+}
+
+/**
+ * Mark a waiting lead as being called, $delay seconds from now, in one step that also checks that the campaign still runs.
+ * Returns which attempt it is, or null: somebody else has it, or the campaign does not run.
+ */
+function broadcast_take_lead($database, $lead, $state, $delay) {
+    $mine = $database->select(
+        "UPDATE v_call_broadcast_leads l
+         SET lead_status = 'calling', attempts = COALESCE(l.attempts, 0) + 1, next_retry_at = NULL, update_date = NOW(),
+             last_attempt_at = NOW() + make_interval(secs => " . floatval($delay) . ")
+         FROM v_call_broadcasts b
+         WHERE l.call_broadcast_lead_uuid = :lead AND l.lead_status = :state
+           AND b.call_broadcast_uuid = l.call_broadcast_uuid AND b.broadcast_status = 'running'
+         RETURNING l.attempts",
+        array("lead" => $lead['call_broadcast_lead_uuid'], "state" => $state), "row"
+    );
+    return empty($mine) ? null : intval($mine['attempts']);
 }
 
 /**
@@ -312,17 +358,7 @@ function broadcast_place_leads($database, $plan, $state, $due = '', $delay = 3) 
             );
             continue;
         }
-        $mine = $database->select(
-            "UPDATE v_call_broadcast_leads l
-             SET lead_status = 'calling', attempts = COALESCE(l.attempts, 0) + 1, next_retry_at = NULL, update_date = NOW(),
-                 last_attempt_at = NOW() + make_interval(secs => " . floatval($delay) . ")
-             FROM v_call_broadcasts b
-             WHERE l.call_broadcast_lead_uuid = :lead AND l.lead_status = :state
-               AND b.call_broadcast_uuid = l.call_broadcast_uuid AND b.broadcast_status = 'running'
-             RETURNING l.call_broadcast_lead_uuid",
-            array("lead" => $lead['call_broadcast_lead_uuid'], "state" => $state), "row"
-        );
-        if (empty($mine)) {
+        if (broadcast_take_lead($database, $lead, $state, $delay) === null) {
             $row = $database->select("SELECT broadcast_status FROM v_call_broadcasts WHERE call_broadcast_uuid = :uuid",
                 array("uuid" => $uuid), "row");
             if (empty($row) || $row['broadcast_status'] !== 'running') break;
@@ -477,14 +513,15 @@ function broadcast_sync_leads($database, $broadcast) {
     // The scheduler comes by once a minute. A shorter wait would also let the record of the attempt before count twice.
     $interval = isset($broadcast['broadcast_retry_interval']) ? max(60, intval($broadcast['broadcast_retry_interval'])) : 300;
 
-    // A call to the same number weeks later is not this one
+    // A call to the same number weeks later is not this one, and neither is the attempt before: somebody can click on Retry a
+    // few seconds after it. The lead still names the record of that attempt, and this one began after its end.
     $late = "make_interval(secs => " . BROADCAST_OVERDUE . ")";
 
     $ended = $database->select(
         "WITH placed AS (
-             SELECT call_broadcast_lead_uuid, phone_number, attempts, max_attempts, last_attempt_at
-             FROM v_call_broadcast_leads
-             WHERE call_broadcast_uuid = :uuid AND lead_status = 'calling' AND last_attempt_at <= NOW()
+             SELECT l.call_broadcast_lead_uuid, l.phone_number, l.attempts, l.max_attempts, l.last_attempt_at, b.end_stamp AS end_before
+             FROM v_call_broadcast_leads l LEFT JOIN v_xml_cdr b ON b.xml_cdr_uuid = l.xml_cdr_uuid
+             WHERE l.call_broadcast_uuid = :uuid AND l.lead_status = 'calling' AND l.last_attempt_at <= NOW()
          ), ended AS (
              SELECT xml_cdr_uuid, direction, caller_id_number, destination_number, hangup_cause, billsec, duration, start_stamp
              FROM v_xml_cdr
@@ -495,10 +532,12 @@ function broadcast_sync_leads($database, $broadcast) {
              SELECT p.*, r.xml_cdr_uuid, r.hangup_cause, r.billsec, r.duration, r.start_stamp
              FROM placed p JOIN ended r ON r.destination_number = p.phone_number
              WHERE r.start_stamp >= p.last_attempt_at - INTERVAL '10 seconds' AND r.start_stamp < p.last_attempt_at + $late
+               AND (r.start_stamp > p.end_before) IS NOT FALSE
              UNION ALL
              SELECT p.*, r.xml_cdr_uuid, r.hangup_cause, r.billsec, r.duration, r.start_stamp
              FROM placed p JOIN ended r ON r.caller_id_number = p.phone_number
              WHERE r.start_stamp >= p.last_attempt_at - INTERVAL '10 seconds' AND r.start_stamp < p.last_attempt_at + $late
+               AND (r.start_stamp > p.end_before) IS NOT FALSE
                AND r.direction IS DISTINCT FROM 'inbound'
          )
          SELECT DISTINCT ON (call_broadcast_lead_uuid)
@@ -617,6 +656,23 @@ function broadcast_close_finished($database, $broadcast) {
                            AND l.lead_status IN ('pending', 'calling', 'retry_pending'))
          RETURNING b.call_broadcast_uuid",
         array("uuid" => $uuid), "row"
+    );
+    return !empty($done);
+}
+
+/**
+ * The same for the dialer, which has looked at the leads already. Start marks a campaign running before it fills the list, so an
+ * empty list is no end yet: somebody has to have been called since then, or two minutes have to be over. update_date stays as it is,
+ * as above.
+ */
+function broadcast_close_predictive($database, $call_broadcast_uuid) {
+    $done = $database->select(
+        "UPDATE v_call_broadcasts b SET broadcast_status = 'completed'
+         WHERE b.call_broadcast_uuid = :uuid AND b.broadcast_status = 'running'
+           AND (b.broadcast_last_run < LOCALTIMESTAMP - INTERVAL '2 minutes' OR EXISTS (SELECT 1 FROM v_call_broadcast_leads l
+                WHERE l.call_broadcast_uuid = b.call_broadcast_uuid AND l.last_attempt_at >= b.broadcast_last_run))
+         RETURNING b.call_broadcast_uuid",
+        array("uuid" => $call_broadcast_uuid), "row"
     );
     return !empty($done);
 }

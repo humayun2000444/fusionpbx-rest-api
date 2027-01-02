@@ -180,5 +180,11 @@ if [ $bad = 1 ]; then
 fi
 
 echo "done:    ${#UPDATE[@]} updated, ${#ADD[@]} added, ${#RETIRE[@]} retired, checksums verified"
+# The dialer of the predictive campaigns runs for hours, with the version that it was started with. One from before this
+# deploy may not know yet that it has to end by itself. The minute clock and the next Start bring the new one.
+pid=$(cat /var/run/fusionpbx/dialer.pid 2>/dev/null || true)
+if [[ $pid =~ ^[0-9]+$ ]] && grep -qa 'call-broadcast-dialer\.php' "/proc/$pid/cmdline" 2>/dev/null; then
+    kill "$pid" && echo "dialer:  the one that ran (process $pid) is told to end"
+fi
 echo "backup:  $B"
 echo "undo:    sudo bash $B/rollback.sh"

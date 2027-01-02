@@ -7,6 +7,8 @@
 // count too (continue="true"), and the script leaves a code that is no speed dial to them. Without that, *97, *98, *78, *72 and all
 // other codes of up to three digits were dead in every domain that ever had a speed dial.
 
+require_once dirname(__FILE__) . '/../lib/dialplan_details.php';
+
 define('SPEED_DIAL_APP_UUID', '5d1a1001-5d1a-4000-5d1a-000000000001');
 
 function generate_speed_dial_dialplan($database, $domain_uuid, $domain_name) {
@@ -42,6 +44,11 @@ function generate_speed_dial_dialplan($database, $domain_uuid, $domain_name) {
             "context" => $domain_name, "xml" => $xml
         ));
     }
+
+    // what build_speed_dial_xml writes
+    dialplan_details_write($database, $domain_uuid, $dialplan_uuid, array(
+        array('condition', 'destination_number', '^\*(\d{1,3})$'),
+        array('action', 'lua', 'speed-dial-lookup.lua $1 others-follow')));
 
     // Clear cache and reload
     clear_speed_dial_cache($domain_name);

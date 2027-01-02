@@ -32,7 +32,9 @@ function do_action($body) {
     $new_uuid = uuid();
     $new_name = isset($body->newName) ? $body->newName : ($source['broadcast_name'] . ' (Copy)');
 
-    // Clone using INSERT INTO ... SELECT to preserve all column types correctly
+    // Clone using INSERT INTO ... SELECT to preserve all column types correctly.
+    // The schedule is copied switched off, with its last day: a copy of a daily campaign used to start by itself
+    // the next day, called the same list as the first one, and had no last day any more.
     $sql_clone = "INSERT INTO v_call_broadcasts (
         call_broadcast_uuid, domain_uuid, broadcast_name, broadcast_description,
         broadcast_start_time, broadcast_timeout, broadcast_concurrent_limit,
@@ -53,8 +55,8 @@ function do_action($body) {
         recording_uuid, broadcast_caller_id_name, broadcast_caller_id_number,
         broadcast_destination_type, broadcast_destination_data,
         broadcast_phone_numbers, broadcast_avmd, broadcast_accountcode, broadcast_toll_allow,
-        broadcast_schedule_enabled, broadcast_schedule_type, NULL,
-        broadcast_schedule_time, broadcast_schedule_days, NULL,
+        false, broadcast_schedule_type, NULL,
+        broadcast_schedule_time, broadcast_schedule_days, broadcast_schedule_end_date,
         broadcast_retry_enabled, broadcast_retry_max, broadcast_retry_interval, broadcast_retry_causes,
         broadcast_pacing_mode, broadcast_dial_ratio, broadcast_max_abandon_rate,
         'idle', broadcast_dial_ratio,

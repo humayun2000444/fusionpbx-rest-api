@@ -46,16 +46,7 @@ function do_action($body) {
 
         // If predictive mode, ensure dialer daemon is running
         if ($predictive) {
-            $pid_file = '/var/run/fusionpbx/dialer.pid';
-            $dialer_running = false;
-            if (file_exists($pid_file)) {
-                $pid = trim(file_get_contents($pid_file));
-                if ($pid && file_exists("/proc/$pid")) $dialer_running = true;
-            }
-            if (!$dialer_running) {
-                $script = '/var/www/fusionpbx/app/rest_api/actions/call-broadcast-dialer.php';
-                exec("nohup php $script > /dev/null 2>&1 &");
-            }
+            broadcast_ensure_dialer();
         } else {
             $plan = broadcast_call_plan($database, $broadcast, $db_domain_uuid, $broadcast['domain_name']);
             if (isset($plan['error'])) {

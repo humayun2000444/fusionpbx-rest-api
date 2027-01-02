@@ -65,72 +65,14 @@ function dialer_log($message) {
 }
 
 /**
- * Read full ESL response
- */
-function esl_read_response($fp) {
-    $response = '';
-    $content_length = 0;
-    stream_set_timeout($fp, 3);
-
-    // Read headers
-    while ($line = fgets($fp, 4096)) {
-        $response .= $line;
-        if (preg_match('/^Content-Length:\s*(\d+)/i', $line, $m)) {
-            $content_length = intval($m[1]);
-        }
-        if (trim($line) === '') break;
-    }
-
-    // Read body if Content-Length present
-    if ($content_length > 0) {
-        $body = '';
-        while (strlen($body) < $content_length) {
-            $chunk = fread($fp, $content_length - strlen($body));
-            if ($chunk === false || $chunk === '') break;
-            $body .= $chunk;
-        }
-        $response .= $body;
-    }
-
-    return $response;
-}
-
-/**
- * Connect to FreeSWITCH ESL
- */
-function esl_connect() {
-    $fp = @fsockopen('127.0.0.1', 8021, $errno, $errstr, 5);
-    if (!$fp) return false;
-
-    esl_read_response($fp); // greeting
-    fputs($fp, "auth ClueCon\n\n");
-    $auth = esl_read_response($fp);
-
-    if (strpos($auth, '+OK') === false) {
-        fclose($fp);
-        return false;
-    }
-
-    return $fp;
-}
-
-/**
- * Send ESL API command and get response
- */
-function esl_api($fp, $command) {
-    fputs($fp, "api $command\n\n");
-    return esl_read_response($fp);
-}
-
-/**
  * Get available (idle) agent count for a queue
  * Queries FreeSWITCH call center module via ESL
  */
-function get_available_agents($fp, $queue_name, $domain_name) {
+function get_available_agents($queue_name, $domain_name) {
     // Build full queue name: queue_name@domain_name
     $full_queue_name = $queue_name . '@' . $domain_name;
 
-    $response = esl_api($fp, "callcenter_config queue list agents $full_queue_name");
+    $response = (string) event_socket::api("callcenter_config queue list agents $full_queue_name");
 
     $available = 0;
     $total = 0;
@@ -178,7 +120,7 @@ function get_active_calls($database, $call_broadcast_uuid) {
  * Get pending leads for a broadcast (limited)
  */
 function get_pending_leads($database, $call_broadcast_uuid, $limit) {
-    $sql = "SELECT call_broadcast_lead_uuid, phone_number FROM v_call_broadcast_leads
+    $sql = "SELECT call_broadcast_lead_uuid, phone_number, lead_status FROM v_call_broadcast_leads
             WHERE call_broadcast_uuid = :uuid AND lead_status IN ('pending', 'retry_pending')
             AND (next_retry_at IS NULL OR next_retry_at <= NOW())
             ORDER BY lead_status ASC, insert_date ASC
@@ -206,9 +148,9 @@ function get_abandon_rate($database, $call_broadcast_uuid) {
 }
 
 /**
- * Originate a call for a lead
+ * Originate a call for a lead. Returns false when it was not called.
  */
-function originate_call($fp, $lead, $broadcast, $domain_name, $database) {
+function originate_call($lead, $broadcast, $domain_name, $database) {
     $phone = $lead['phone_number'];
     $lead_uuid = $lead['call_broadcast_lead_uuid'];
 
@@ -222,6 +164,10 @@ function originate_call($fp, $lead, $broadcast, $domain_name, $database) {
         );
         return false;
     }
+
+    // Taken before the call, in one step: nobody else calls it then, and nobody is called for a campaign that was
+    // stopped a moment ago, or when this cannot be written down.
+    if (broadcast_take_lead($database, $lead, $lead['lead_status'], 0) === null) return false;
 
     $call_broadcast_uuid = $broadcast['call_broadcast_uuid'];
     $domain_uuid = $broadcast['domain_uuid'];
@@ -253,7 +199,7 @@ function originate_call($fp, $lead, $broadcast, $domain_name, $database) {
     $vars = "^^:origination_uuid=$call_uuid";
     $vars .= ":ignore_early_media=true:ignore_display_updates=true:sip_cid_type=none";
     $vars .= ":origination_number=$phone";
-    $vars .= ":destination_number=$phone";
+    $vars .= ":caller_destination=$phone";    // not destination_number, see broadcast_call_command()
     $vars .= ":origination_caller_id_name='$caller_id_name'";
     $vars .= ":origination_caller_id_number=$caller_id_number";
     $vars .= ":caller_id_number=$phone";
@@ -276,14 +222,6 @@ function originate_call($fp, $lead, $broadcast, $domain_name, $database) {
         $vars .= ":broadcast_audio_file='$playback_file'";
     }
 
-    if ($avmd) {
-        if ($playback_file === '') {
-            // quoted: "<extension> XML <context>" holds spaces, which would split the originate arguments
-            $vars .= ":amd_destination='$destination'";
-        }
-        $vars .= ":execute_on_answer='wait_for_silence 200 25 3 4000'";
-    }
-
     // Store call_uuid on lead record for CDR matching
     $database->execute(
         "UPDATE v_call_broadcast_leads SET call_uuid = :call_uuid WHERE call_broadcast_lead_uuid = :lead_uuid",
@@ -293,15 +231,12 @@ function originate_call($fp, $lead, $broadcast, $domain_name, $database) {
     // Originate via loopback - EXACT same as working start.php
     // ${broadcast_audio_file} is expanded by FreeSWITCH when playback runs, which
     // keeps a filename containing spaces off the originate command line.
-    $dial_target = ($playback_file !== '')
-        ? '&playback(${broadcast_audio_file})'
-        : "$destination XML $domain_name";
+    $dial_target = broadcast_target($playback_file !== '', $destination, $domain_name, $avmd);
     $cmd = "bgapi originate {" . $vars . "}loopback/$phone/$domain_name " . $dial_target;
-    fputs($fp, "$cmd\n\n");
-    $response = esl_read_response($fp);
+    $response = event_socket::command($cmd);
 
     // Log originate result for debugging
-    $result_line = trim(str_replace(array("\n", "\r"), ' ', $response));
+    $result_line = trim(str_replace(array("\n", "\r"), ' ', is_array($response) ? implode(' ', $response) : (string) $response));
     dialer_log("[originate] $phone (call_uuid=$call_uuid) → " . substr($result_line, 0, 200));
 }
 
@@ -329,10 +264,20 @@ function adjust_dial_ratio($current_ratio, $abandon_rate, $max_abandon_rate, $ba
 dialer_log("Predictive dialer engine started (PID: " . getmypid() . ")");
 
 $loop_interval = 5; // seconds between cycles
+$own_files = array_filter(get_included_files(), function ($file) { return strpos($file, dirname(__DIR__) . '/') === 0; });
+$version = array_map('filemtime', $own_files);
 $idle_count = 0;
+$no_switch = 0;
 
 while ($running) {
     if (function_exists('pcntl_signal_dispatch')) pcntl_signal_dispatch();
+
+    // This process can run for hours. With another version installed it would go on with the old one
+    clearstatcache();
+    if (array_map('filemtime', $own_files) !== $version) {
+        dialer_log("Another version is installed. Exiting, the scheduler starts it.");
+        break;
+    }
 
     $database = new database;
 
@@ -361,13 +306,16 @@ while ($running) {
 
     $idle_count = 0;
 
-    // Connect to ESL (reconnect each cycle to avoid stale connections)
-    $fp = esl_connect();
-    if (!$fp) {
+    // FusionPBX's own connection, with the server's login: this file had one of its own, and where the server's is another,
+    // campaigns stayed "running" and nobody was called
+    if (broadcast_switch_error() !== null) {
         dialer_log("ERROR: Cannot connect to FreeSWITCH ESL. Retrying in 10s...");
+        // After a minute the scheduler starts this script again, and that one has a connection of its own
+        if (++$no_switch > 6) break;
         sleep(10);
         continue;
     }
+    $no_switch = 0;
 
     foreach ($broadcasts as $broadcast) {
         $uuid = $broadcast['call_broadcast_uuid'];
@@ -410,7 +358,7 @@ while ($running) {
         }
         else {
             $queue_name = $destination; // e.g., "3000" (queue extension)
-            $agents = get_available_agents($fp, $queue_name, $domain_name);
+            $agents = get_available_agents($queue_name, $domain_name);
         }
 
         // 2. Get current active calls for this broadcast
@@ -453,12 +401,8 @@ while ($running) {
                 "SELECT COUNT(*) AS cnt FROM v_call_broadcast_leads WHERE call_broadcast_uuid = :uuid AND lead_status = 'retry_pending'",
                 array("uuid" => $uuid), "row"
             );
-            if ($active_calls == 0 && $retries && intval($retries['cnt']) === 0) {
-                dialer_log("[$name] No pending leads and no active calls. Marking as completed.");
-                $database->execute(
-                    "UPDATE v_call_broadcasts SET broadcast_status = 'completed', update_date = NOW() WHERE call_broadcast_uuid = :uuid",
-                    array("uuid" => $uuid)
-                );
+            if ($active_calls == 0 && $retries && intval($retries['cnt']) === 0 && broadcast_close_predictive($database, $uuid)) {
+                dialer_log("[$name] No pending leads and no active calls. Marked as completed.");
             }
             continue;
         }
@@ -466,19 +410,7 @@ while ($running) {
         // 6. Originate calls
         $dialed = 0;
         foreach ($leads as $lead) {
-            if (originate_call($fp, $lead, $broadcast, $domain_name, $database) === false) {
-                continue; // not a plain number: already marked failed
-            }
-
-            // Mark lead as calling
-            $database->execute(
-                "UPDATE v_call_broadcast_leads SET lead_status = 'calling', attempts = attempts + 1,
-                 last_attempt_at = NOW(), update_date = NOW()
-                 WHERE call_broadcast_lead_uuid = :uuid",
-                array("uuid" => $lead['call_broadcast_lead_uuid'])
-            );
-
-            $dialed++;
+            if (originate_call($lead, $broadcast, $domain_name, $database) !== false) $dialed++;
         }
 
         // 7. Update broadcast stats
@@ -490,8 +422,6 @@ while ($running) {
 
         dialer_log("[$name] Dialed $dialed calls");
     }
-
-    fclose($fp);
 
     // Sync CDR for all running predictive broadcasts (to update lead statuses)
     sync_cdr_for_predictive($database, $broadcasts);
