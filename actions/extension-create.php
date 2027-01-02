@@ -1,5 +1,6 @@
 <?php
 require_once dirname(__DIR__) . '/lib/sip_password_policy.php';
+require_once dirname(__DIR__) . '/lib/voicemail_password.php';
 
 $required_params = array("extension");
 
@@ -136,8 +137,16 @@ function do_action($body) {
     // Without one FusionPBX's page makes one of digits, because it is typed on a phone. Never the SIP password: that has letters
     $voicemail_password = isset($body->voicemailPassword) ? $body->voicemailPassword :
                          (isset($body->voicemail_password) ? $body->voicemail_password : '');
-    if ((string)$voicemail_password === '') {
+    if ($voicemail_password === '') {
         $voicemail_password = generate_voicemail_password($database, $db_domain_uuid);
+    } elseif ($voicemail_enabled === 'true' || $voicemail_enabled === true) {
+        $vm_problem = voicemail_password_problem($voicemail_password);
+        if ($vm_problem !== null) {
+            return array(
+                "success" => false,
+                "error" => $vm_problem
+            );
+        }
     }
     $voicemail_mail_to = isset($body->voicemailMailTo) ? $body->voicemailMailTo :
                         (isset($body->voicemail_mail_to) ? $body->voicemail_mail_to : null);
@@ -531,23 +540,6 @@ function do_action($body) {
         "domain_uuid" => $db_domain_uuid,
         "domain_name" => $db_domain_name
     );
-}
-
-/**
- * A voicemail password as FusionPBX's page makes it: digits, as many as the setting voicemail / password_length says (6 without it)
- */
-function generate_voicemail_password($database, $domain_uuid) {
-    $sql = "select coalesce(
-                (select domain_setting_value from v_domain_settings where domain_uuid = :domain_uuid and domain_setting_category = 'voicemail'
-                    and domain_setting_subcategory = 'password_length' and domain_setting_enabled = 'true' limit 1),
-                (select default_setting_value from v_default_settings where default_setting_category = 'voicemail'
-                    and default_setting_subcategory = 'password_length' and default_setting_enabled = 'true' limit 1))";
-    $length = (int)$database->select($sql, array('domain_uuid' => $domain_uuid), 'column');
-    $password = '';
-    for ($i = 0; $i < ($length > 0 ? $length : 6); $i++) {
-        $password .= random_int(0, 9);
-    }
-    return $password;
 }
 
 /**
