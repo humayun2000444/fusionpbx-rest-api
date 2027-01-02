@@ -2,33 +2,31 @@
 
 $required_params = array("callCenterQueueUuid");
 
+require_once dirname(__FILE__) . '/../lib/dialplan_details.php';
+require_once dirname(__FILE__) . '/../lib/queue_row.php';
+
 /**
- * Point the queue's dialplan at the queue as mod_callcenter knows it:
- * destination ^<extension>$ -> callcenter <extension>@<domain>.
+ * The queue's row in the dialplan follows the queue: its number, and whatever
+ * the callers meet of what this request has changed (see queue_row_changed).
  *
- * This action used to leave the dialplan alone, so a changed extension kept
- * answering on the old number, and a queue created by the old create action
- * (which wrote the queue NAME, "test@domain") stayed unreachable. Rewritten on
- * every save, so saving such a queue once also repairs it.
+ * This action used to leave the dialplan alone, and later wrote only the number
+ * into it: a new greeting stood in the list, and the callers heard the old one.
+ * The number is written on every save, so saving a queue that the old create
+ * action made ("test@domain", the queue's NAME) once also repairs it.
  */
-function cc_queue_sync_dialplan($database, $dialplan_uuid, $extension, $domain_name) {
+function cc_queue_sync_dialplan($database, $dialplan_uuid, $extension, $domain_name, $changed = array()) {
     // Both go into the XML and a cache file name; a stored value is not trusted.
     if (empty($dialplan_uuid) || !rest_is_extension($extension) || !rest_is_domain_name($domain_name)) return false;
-    $xml = $database->select("SELECT dialplan_xml FROM v_dialplans WHERE dialplan_uuid = :u",
-        array("u" => $dialplan_uuid), "column");
-    if ($xml) {
-        $target = $extension . '@' . $domain_name;
-        $xml = preg_replace('/(application="callcenter" data=")[^"]*(")/', '${1}' . rest_xml($target) . '${2}', $xml);
-        // preg_quote: an "extension" such as 1.* must not match every number
-        $xml = preg_replace('/(field="destination_number" expression="\^)[^"]*(\$")/', '${1}' . rest_xml(preg_quote($extension, '/')) . '${2}', $xml);
-        $database->execute("UPDATE v_dialplans SET dialplan_xml = :x, dialplan_number = :n, update_date = NOW()
-            WHERE dialplan_uuid = :u", array("x" => $xml, "n" => $extension, "u" => $dialplan_uuid));
-        $database->execute("UPDATE v_dialplan_details SET dialplan_detail_data = :d
-            WHERE dialplan_uuid = :u AND dialplan_detail_tag = 'action' AND dialplan_detail_type = 'callcenter'",
-            array("d" => $target, "u" => $dialplan_uuid));
-        $database->execute("UPDATE v_dialplan_details SET dialplan_detail_data = :d
-            WHERE dialplan_uuid = :u AND dialplan_detail_tag = 'condition' AND dialplan_detail_type = 'destination_number'",
-            array("d" => '^' . preg_quote($extension, '/') . '$', "u" => $dialplan_uuid));
+    $row = $database->select("SELECT domain_uuid, dialplan_name, dialplan_xml FROM v_dialplans WHERE dialplan_uuid = :u",
+        array("u" => $dialplan_uuid), "row");
+    $xml = $row ? queue_row_changed($database, $row['dialplan_xml'], $extension, $domain_name, $changed) : null;
+    if ($xml !== null) {
+        $database->execute("UPDATE v_dialplans SET dialplan_xml = :x, dialplan_number = :n, dialplan_name = :name, update_date = NOW()
+            WHERE dialplan_uuid = :u", array("x" => $xml, "n" => $extension, "name" => $changed['queue_name'] ?? $row['dialplan_name'], "u" => $dialplan_uuid));
+        // FusionPBX's own page for queues writes no detail rows. Where there are some, they say the same as the XML
+        if ($database->select("SELECT count(*) FROM v_dialplan_details WHERE dialplan_uuid = :u", array("u" => $dialplan_uuid), "column") > 0) {
+            dialplan_details_write($database, $row['domain_uuid'], $dialplan_uuid, dialplan_details_of($xml));
+        }
     }
     if (class_exists('cache')) {
         $cache = new cache;
@@ -174,7 +172,7 @@ function do_action($body) {
     $new_extension = isset($body->queueExtension) ? $body->queueExtension : (isset($body->queue_extension) ? $body->queue_extension : $old_extension);
 
     // The dialplan has to follow, or calls go to the old number / no queue.
-    cc_queue_sync_dialplan($database, $queue['dialplan_uuid'], $new_extension, $domain_name);
+    cc_queue_sync_dialplan($database, $queue['dialplan_uuid'], $new_extension, $domain_name, $parameters);
 
     // A reload reads the queues, agents and tiers out of a text that FusionPBX keeps. With the old text the queue gets
     // its old settings back, and with a new extension it is not found at all.

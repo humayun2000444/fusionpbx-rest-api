@@ -49,6 +49,7 @@ foreach (array(
         . 'dialplan_detail_inline, dialplan_detail_group numeric, dialplan_detail_order numeric, dialplan_detail_enabled, insert_date, update_date',
     'v_domains' => 'domain_uuid, domain_name',
     'v_gateways' => 'gateway_uuid, gateway',
+    'v_default_settings' => 'default_setting_category, default_setting_subcategory, default_setting_value, default_setting_enabled',
     'pg_class' => 'relname, relkind',    // where PostgreSQL lists its tables
     'v_branch_groups' => 'branch_group_uuid, branch_group_name, insert_user',
     'v_branch_members' => 'branch_member_uuid, branch_group_uuid, domain_uuid, branch_prefix, branch_label, branch_member_enabled') as $table => $columns) {
@@ -73,7 +74,7 @@ function xml_as_the_page_makes_it($dialplan_uuid) {
     $entry = $db->select("select * from v_dialplans where dialplan_uuid = :u", array('u' => $dialplan_uuid), 'row');
     $details = $db->select("select * from v_dialplan_details where dialplan_uuid = :u and dialplan_detail_enabled = 'true' "
         . "order by dialplan_detail_group, case dialplan_detail_tag when 'condition' then 1 when 'action' then 2 else 3 end, dialplan_detail_order", array('u' => $dialplan_uuid));
-    $xml = '<extension name="' . $entry['dialplan_name'] . '" continue="' . $entry['dialplan_continue'] . '">';
+    $xml = '<extension name="' . htmlspecialchars($entry['dialplan_name']) . '" continue="' . $entry['dialplan_continue'] . '">';
     foreach ($details as $i => $detail) {
         if ($detail['dialplan_detail_tag'] === 'condition') {
             $next = $details[$i + 1] ?? null;
@@ -148,6 +149,71 @@ check('a queue with everything: what a caller goes through', array_slice(what_it
     'action answer  inline=false', 'action set hangup_after_bridge=true inline=false', 'action set effective_caller_id_name=Sales#${caller_id_name} inline=false',
     'action sleep 1000 inline=false', 'action playback /recordings/shop.example.com/hello.wav inline=false', 'action set cc_exit_keys=0 inline=false',
     'action callcenter 201@shop.example.com inline=false', 'action transfer *9196 XML shop.example.com inline=false', 'action hangup  inline=false'));
+
+// ---- a queue that is changed: its row says what the queue's fields say, and nothing else in it changes
+load_action('call-center-queue-update', 'queue_update');
+mkdir("$scripts/$domain", 0700);
+touch("$scripts/$domain/new hello.wav");
+$db->execute("insert into v_default_settings values ('switch', 'recordings', :f, 'true')", array('f' => $scripts));
+/** Changes the queue's row, and gives it back. */
+function queue_changed($uuid, $extension, $changed) {
+    global $db, $domain;
+    cc_queue_sync_dialplan($db, $uuid, $extension, $domain, $changed);
+    return entries('dialplan_uuid = :u', array('u' => $uuid))[0];
+}
+$as_it_was = what_it_does($entry['dialplan_xml']);
+$with = function ($lines) use ($as_it_was) { $now = $as_it_was; foreach ($lines as $n => $line) { $now[$n] = $line; } return array_values(array_filter($now)); };
+$row = queue_changed($uuid, '201', array('queue_description' => 'for the shop'));
+check('a queue: what nobody meets in a call leaves the row as it is', what_it_does($row['dialplan_xml']), $as_it_was);
+foreach (array(
+    'a recording of the domain as the greeting' => array(array('queue_greeting' => 'new hello.wav'), array(7 => 'action sleep 1000 inline=false', 8 => "action playback $scripts/$domain/new hello.wav inline=false")),
+    'a phrase as the greeting' => array(array('queue_greeting' => 'phrase:hello'), array(8 => 'action phrase hello inline=false')),
+    'no greeting any more' => array(array('queue_greeting' => null), array(7 => '', 8 => '')),
+    'no prefix any more' => array(array('queue_cid_prefix' => ''), array(6 => '')),
+    'another key' => array(array('queue_cc_exit_keys' => '#'), array(9 => 'action set cc_exit_keys=# inline=false')),
+    'no key any more' => array(array('queue_cc_exit_keys' => ''), array(9 => '')),
+    'goes on elsewhere' => array(array('queue_timeout_action' => 'transfer:500 XML shop.example.com'), array(11 => 'action transfer 500 XML shop.example.com inline=false')),
+    'goes on nowhere' => array(array('queue_timeout_action' => null), array(11 => ''))) as $what => $case) {
+    $db->execute('update v_dialplans set dialplan_xml = :x where dialplan_uuid = :u', array('x' => $entry['dialplan_xml'], 'u' => $uuid));
+    $row = queue_changed($uuid, '201', $case[0]);
+    check("a queue: $what", what_it_does($row['dialplan_xml']), $with($case[1]));
+    check_entry("a queue: $what", $row);
+}
+$db->execute('update v_dialplans set dialplan_xml = :x where dialplan_uuid = :u', array('x' => $entry['dialplan_xml'], 'u' => $uuid));
+queue_changed($uuid, '201', array('queue_greeting' => '', 'queue_cid_prefix' => '', 'queue_cc_exit_keys' => '', 'queue_timeout_action' => ''));
+$row = queue_changed($uuid, '201', array('queue_greeting' => '/hello.wav', 'queue_cid_prefix' => 'Shop', 'queue_cc_exit_keys' => '0', 'queue_timeout_action' => 'transfer:500 XML shop.example.com'));
+check('a queue that had nothing of it gets it all, behind the answer', array_slice(what_it_does($row['dialplan_xml']), 4), array('action answer  inline=false', 'action set hangup_after_bridge=true inline=false',
+    'action sleep 1000 inline=false', 'action playback /hello.wav inline=false', 'action set effective_caller_id_name=Shop#${caller_id_name} inline=false', 'action set cc_exit_keys=0 inline=false',
+    'action callcenter 201@shop.example.com inline=false', 'action transfer 500 XML shop.example.com inline=false', 'action hangup  inline=false'));
+check_entry('a queue that had nothing of it', $row);
+$row = queue_changed($uuid, '202', array('queue_name' => 'বিক্রয় & more', 'queue_cid_prefix' => 'বিক্রয়', 'queue_timeout_action' => 'transfer:500 XML shop.example.com'));
+check('a queue: a new number and a name in Bangla', array($row['dialplan_number'], $row['dialplan_name'], (string) simplexml_load_string($row['dialplan_xml'])['name'], strpos($row['dialplan_xml'], '&#') === false,
+    preg_match_all('/201/', $row['dialplan_xml']), preg_match_all('/"\\^202\\$"|"202@shop\.example\.com"/', $row['dialplan_xml'])), array('202', 'বিক্রয় & more', 'বিক্রয় & more', true, 0, 2));
+check_entry('a queue: a new number and a name in Bangla', $row);
+
+// one that FusionPBX's own page has written: more steps, and no detail rows
+$uuid = uuid();
+$steps = array('answer' => '', 'set' => 'call_center_queue_uuid=c1', 'export' => 'a=1', 'sleep' => '1000', 'playback' => '/old.wav', 'callcenter' => '300@shop.example.com', 'transfer' => '100 XML shop.example.com');
+$page = "<extension name=\"Help\" continue=\"\" uuid=\"$uuid\">\n\t<condition field=\"destination_number\" expression=\"^([^#]+#)(.*)\$\" break=\"never\">\n\t\t<action application=\"set\" data=\"caller_id_name=\$2\"/>\n"
+    . "\t</condition>\n\t<condition field=\"destination_number\" expression=\"^(callcenter\\+)?300\$\">\n";
+foreach ($steps as $does => $what) { $page .= "\t\t<action application=\"$does\" data=\"$what\"/>\n"; }
+$page .= "\t</condition>\n</extension>\n";
+$db->execute("insert into v_dialplans (dialplan_uuid, domain_uuid, dialplan_name, dialplan_number, dialplan_xml) values (:u, :d, 'Help', '300', :x)", array('u' => $uuid, 'd' => $domain_uuid, 'x' => $page));
+$row = queue_changed($uuid, '300', array('queue_description' => 'x'));
+check('a queue of the page: nothing changed, not even a space', $row['dialplan_xml'], rtrim($page));
+$row = queue_changed($uuid, '301', array('queue_greeting' => '/new.wav', 'queue_cc_exit_keys' => '0', 'queue_timeout_action' => ''));
+check('a queue of the page: its own steps stay', what_it_does($row['dialplan_xml']), array('continue=false', 'if destination_number ^([^#]+#)(.*)$ break=never', 'action set caller_id_name=$2 inline=false',
+    'if destination_number ^(callcenter\\+)?301$ break=on-false', 'action answer  inline=false', 'action set call_center_queue_uuid=c1 inline=false', 'action export a=1 inline=false',
+    'action sleep 1000 inline=false', 'action playback /new.wav inline=false', 'action set cc_exit_keys=0 inline=false', 'action callcenter 301@shop.example.com inline=false'));
+check('a queue of the page: it gets no detail rows', $db->select('select count(*) from v_dialplan_details where dialplan_uuid = :u', array('u' => $uuid), 'column'), 0);
+// our update action wrote the queue's number into both conditions: every caller became "$2"
+$db->execute('update v_dialplans set dialplan_xml = :x where dialplan_uuid = :u', array('x' => str_replace(array('^([^#]+#)(.*)$', '^(callcenter\\+)?300$'), '^300$', $page), 'u' => $uuid));
+check('a queue that an earlier version of our API has damaged is right again', $db->select('select count(*) from v_dialplans where dialplan_xml like :x', array('x' => '%"^300$" break="never"%'), 'column'), 1);
+$row = queue_changed($uuid, '300', array());
+check('... its first condition', what_it_does($row['dialplan_xml'])[1], 'if destination_number ^([^#]+#)(.*)$ break=never');
+check('... and its second one', what_it_does($row['dialplan_xml'])[3], 'if destination_number ^300$ break=on-false');
+array_map('unlink', glob("$scripts/$domain/*"));
+rmdir("$scripts/$domain");
 
 // ---- an outbound route, with the two entries that come with it
 $gateway = uuid();
