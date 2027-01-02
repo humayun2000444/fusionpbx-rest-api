@@ -5,7 +5,7 @@
  *
  * Modes:
  *   listen  - listen to both legs silently (default)
- *   whisper - listen + DTMF: 1=whisper agent, 2=whisper caller, 3=barge, 0=listen-only
+ *   whisper - listen + DTMF: 1=whisper agent, 2=whisper caller, 3=barge, 0=listen-only. Works with either leg's uuid
  *   barge   - full three-way conference with caller and agent
  *
  * Note: Call center session_uuid is a loopback channel — uuid_exists returns false for it.
@@ -66,6 +66,12 @@ function do_action($body) {
         $eavesdrop_uuid = null;
     }
 
+    // FreeSWITCH's key 1 speaks to the OTHER side of the leg that is listened to, and key 2 to that leg itself. The pages
+    // promise "1 = the agent". That is only true on the customer's leg, and somebody can have chosen the agent's line.
+    if ($eavesdrop_uuid && $mode === 'whisper') {
+        $eavesdrop_uuid = leg_of_the_customer($eavesdrop_uuid);
+    }
+
     if (!$eavesdrop_uuid) {
         return array(
             'error'         => 'Call not found or not yet bridged',
@@ -113,6 +119,29 @@ function do_action($body) {
         'listenExtension' => $listen_ext,
         'eslResult'       => $result,
     );
+}
+
+/**
+ * The customer's leg of a call, whichever of the two was named.
+ *
+ * Two phones of ours that talk with each other have no customer: then it stays with the one that was named.
+ */
+function leg_of_the_customer($uuid) {
+    $other = trim((string) event_socket::api("uuid_getvar $uuid bridge_uuid"));
+    return rest_is_uuid($other) && is_the_agents_leg($uuid) && !is_the_agents_leg($other) ? $other : $uuid;
+}
+
+/**
+ * A queue says which side is which. Otherwise it is a phone of ours: one that has logged in and dialled (user_name),
+ * or one that the switch has called (dialed_user). A leg from or to the carrier has neither.
+ */
+function is_the_agents_leg($uuid) {
+    $value = function ($name) use ($uuid) {
+        $found = trim((string) event_socket::api("uuid_getvar $uuid $name"));
+        return $found === '_undef_' || strpos($found, '-ERR') === 0 ? '' : $found;
+    };
+    $side = $value('cc_side');
+    return $side !== '' ? $side === 'agent' : $value('user_name') . $value('dialed_user') !== '';
 }
 
 /**
