@@ -137,6 +137,13 @@ is("$zone: it waits under the campaign's id", $first['group'], $u);
 is("$zone: where the answered call goes", $first['target'], '7801 XML shop.example.com');
 $u = campaign(array($a), array("broadcast_destination_type" => "playback", "broadcast_destination_data" => "eid offer.wav", "broadcast_toll_allow" => "local")); act_start(body($u)); $first = event_socket::$waiting[0];
 is("$zone: a recording as destination", $first['target'], '&playback(${broadcast_audio_file})');
+$silent = array("broadcast_avmd" => "true"); $first_silence = "'m:^:wait_for_silence:200 25 3 4000^";
+$u = campaign(array($a), $silent); act_start(body($u));
+is("$zone: first silence, then the destination: both are steps of the call", array(event_socket::$waiting[0]['target'], strpos(event_socket::$waiting[0]['vars'], 'wait_for_silence')),
+    array($first_silence . "transfer:7801 XML shop.example.com' inline", false));
+$u = campaign(array($a), $silent + array("broadcast_destination_type" => "playback", "broadcast_destination_data" => "eid offer.wav")); act_start(body($u));
+is("$zone: first silence, then the recording", event_socket::$waiting[0]['target'], $first_silence . 'playback:${broadcast_audio_file}\' inline');
+is("$zone: a destination with its context does not get a second one", broadcast_target(false, '7801 XML shop.example.com', 'shop.example.com', false), '7801 XML shop.example.com');
 is("$zone: the campaign's own toll_allow", strpos($first['vars'], ":toll_allow='local'") !== false, true);
 $u = campaign(array($a), array("broadcast_destination_type" => "playback", "broadcast_destination_data" => "gone.wav"));
 is("$zone: a missing recording does not start", array(act_start(body($u))['success'], status(), count(event_socket::$waiting)), array(false, 'idle', 0));
@@ -279,6 +286,12 @@ pass(400); minute(); is("$zone: a call without a record is closed", array(leads(
 q("UPDATE v_call_broadcasts SET broadcast_phone_numbers = :n", array("n" => "$b\n$c")); event_socket::reset(); act_start(body($u));
 is("$zone: a second run calls the list as it is now, and forgets the old result", array(event_socket::phones(), leads()), array(array($b, $c), array($a => 'answered/1/20s/NORMAL_CLEARING', $b => 'calling/1', $c => 'calling/1')));
 
+// ---- what the rows of the dialplan see when the customer has answered
+/** The variables of a call, as FreeSWITCH reads the list. */
+$variables = function ($list) { $all = array(); foreach (explode(':', $list) as $one) { $one = explode('=', $one, 2); $all[$one[0]] = $one[1] ?? ''; } return $all; };
+$u = campaign(array($a)); act_start(body($u)); $w = $variables(event_socket::$waiting[0]['vars']);
+is("$zone: no variable hides the extension that is called; the customer's number is the one that was dialled", array(isset($w['destination_number']), $w['caller_destination'] ?? null), array(false, $a));
+
 // ---- Start pressed twice: the second click finds the campaign running, and nobody is called again
 $u = campaign(array($a, $b, $c, $e)); $r = act_start(body($u)); $r2 = act_start(body($u));
 is("$zone: a second click at once: the same calls wait", array($r2['success'], $r2['scheduledCalls'], array_keys($r2) === array_keys($r), event_socket::phones()), array(true, 4, true, array($a, $b, $c, $e)));
@@ -341,6 +354,8 @@ event_socket::$agents = "name|instance_id|uuid|type|contact|status|state|max_no_
 is("$zone: dialer: the free agents", get_available_agents('3000', 'shop.example.com'), array('available' => 2, 'on_call' => 1, 'total' => 5));
 originate_call(array("call_broadcast_lead_uuid" => uuid(), "phone_number" => $a), q("SELECT * FROM v_call_broadcasts", array(), 'row'), 'shop.example.com', $db);
 is("$zone: dialer: the call", preg_match('/^bgapi originate \{\^\^:origination_uuid=[0-9a-f-]{36}:.*:call_broadcast_uuid=' . $u . '.*\}loopback\/' . $a . '\/shop\.example\.com 3000 XML shop\.example\.com$/', end(event_socket::$sent)), 1);
+$w = $variables(preg_replace('/^bgapi originate \{\^\^:|\}loopback.*$/', '', end(event_socket::$sent)));
+is("$zone: dialer: no variable hides the extension that is called", array(isset($w['destination_number']), $w['caller_destination'] ?? null), array(false, $a));
 
 // ---- the predictive dialer's own look at the records
 $pred = array("broadcast_pacing_mode" => "predictive", "broadcast_status" => "running", "broadcast_destination_type" => "queue", "broadcast_destination_data" => "3000");

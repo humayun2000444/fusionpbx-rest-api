@@ -161,6 +161,8 @@ function broadcast_call_plan($database, $broadcast, $domain_uuid, $domain_name) 
         }
     }
 
+    $avmd = isset($broadcast['broadcast_avmd']) && $broadcast['broadcast_avmd'] == "true";
+
     return array(
         "call_broadcast_uuid" => $broadcast['call_broadcast_uuid'],
         "domain_uuid" => $domain_uuid,
@@ -169,18 +171,31 @@ function broadcast_call_plan($database, $broadcast, $domain_uuid, $domain_name) 
         "caller_ids" => $caller_ids,
         "accountcode" => $text('broadcast_accountcode', $domain_name),
         "toll_allow" => $toll_allow,
-        "avmd" => isset($broadcast['broadcast_avmd']) && $broadcast['broadcast_avmd'] == "true",
+        "avmd" => $avmd,
         "destination" => $destination,
         "playback_file" => $playback_file,
         // Where the answered leg goes: a dialplan destination, or the recording.
         // ${broadcast_audio_file} is expanded by FreeSWITCH when the application
         // runs, which keeps a filename containing spaces off the originate command
         // line, where it would be split as an argument.
-        "target" => $playback_file !== '' ? '&playback(${broadcast_audio_file})' : $destination . " XML " . $domain_name,
+        "target" => broadcast_target($playback_file !== '', $destination, $domain_name, $avmd),
         "start_seconds" => $number('broadcast_start_time', 3),
         "concurrent" => $number('broadcast_concurrent_limit', 5),
         "spacing" => $number('broadcast_timeout', 30)
     );
+}
+
+/**
+ * Where a call goes when somebody has answered: the second half of an originate command.
+ *
+ * $wait_for_silence = not before they have stopped talking. A person says "Hello?" and waits, a machine plays a long
+ * greeting. So it takes half a second of silence after some sound, or four seconds in all. This has to be a step of
+ * the call. As "execute_on_answer" it ran beside the recording, and in the end the customer heard nothing of it.
+ */
+function broadcast_target($playback, $destination, $domain_name, $wait_for_silence) {
+    $to = strpos($destination, ' ') === false ? "$destination XML $domain_name" : $destination;
+    if (!$wait_for_silence) return $playback ? '&playback(${broadcast_audio_file})' : $to;
+    return "'m:^:wait_for_silence:200 25 3 4000^" . ($playback ? 'playback:${broadcast_audio_file}' : "transfer:$to") . "' inline";
 }
 
 /**
@@ -192,10 +207,13 @@ function broadcast_call_command($plan, $phone, $delay) {
     // For outbound broadcast:
     //   origination_caller_id = what the called party sees (the company's number)
     //   caller_id = what shows in the call center queue (the number being called)
+    //   caller_destination = whom the company called, for the call record. Never as destination_number: that is what
+    //   the dialplan asks for the extension that a call goes to, and a variable of that name comes first. With the
+    //   customer's number in it there was no such extension, and the call ended as soon as the customer had answered
     // The ^^: prefix exports the variables through all legs, including loopback
     $vars = "^^:ignore_early_media=true:ignore_display_updates=true:sip_cid_type=none";
     $vars .= ":origination_number=" . $phone;
-    $vars .= ":destination_number=" . $phone;
+    $vars .= ":caller_destination=" . $phone;
     $vars .= ":origination_caller_id_name='" . $plan['caller_id_name'] . "'";
     $vars .= ":origination_caller_id_number=" . $plan['caller_ids'][array_rand($plan['caller_ids'])];
     $vars .= ":caller_id_number=" . $phone;
@@ -212,15 +230,6 @@ function broadcast_call_command($plan, $phone, $delay) {
     }
     if (!empty($plan['toll_allow'])) {
         $vars .= ":toll_allow='" . $plan['toll_allow'] . "'";
-    }
-    if ($plan['avmd']) {
-        // Answering machine detection by silence. Human: says "Hello?", then waits (quick silence).
-        // Machine: plays a long greeting. Parameters: silence_thresh silence_hits listen_hits timeout_ms
-        if ($plan['playback_file'] === '') {
-            // quoted: "<extension> XML <context>" holds spaces, which would split the originate arguments
-            $vars .= ":amd_destination='" . $plan['destination'] . "'";
-        }
-        $vars .= ":execute_on_answer='wait_for_silence 200 25 3 4000'";
     }
     return "bgapi sched_api +" . $delay . " " . $plan['call_broadcast_uuid'] . " bgapi originate "
         . "{" . $vars . "}loopback/" . $phone . "/" . $plan['domain_name'] . " " . $plan['target'];
