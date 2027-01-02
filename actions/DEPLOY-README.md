@@ -13,14 +13,10 @@ sshpass -p 'PASSWORD' ssh -P 22 user@SERVER \
    sudo chown www-data:www-data /var/www/fusionpbx/app/rest_api/actions/*.php"
 ```
 
-### 2. Copy Lua scripts (for Boss-Secretary busy check)
+### 2. Install the Lua script of Boss-Secretary
+On the server, from a copy of the repository:
 ```bash
-sshpass -p 'PASSWORD' scp -P 22 -o StrictHostKeyChecking=no \
-  /path/to/php-actions/boss-secretary-busy-check.lua \
-  user@SERVER:/tmp/
-
-sshpass -p 'PASSWORD' ssh -P 22 user@SERVER \
-  "sudo cp /tmp/boss-secretary-busy-check.lua /usr/share/freeswitch/scripts/"
+sudo bash jobs/boss-secretary/install.sh
 ```
 
 ### 3. Run database migrations
@@ -53,7 +49,7 @@ sudo fs_cli -x 'reloadxml'
 - `boss-secretary-delete.php` - Delete pair + remove dialplan
 - `boss-secretary-mode.php` - Switch mode (filter_all/vip_only/off)
 - `boss-secretary-dialplan.php` - Shared dialplan XML generator
-- `boss-secretary-busy-check.lua` - Lua busy detection (goes to /usr/share/freeswitch/scripts/)
+- `jobs/boss-secretary/boss-secretary-busy-check.lua` - Connects a screened call, installed with `jobs/boss-secretary/install.sh`
 
 **Important:** Boss-Secretary requires `dialplan_xml` column in `v_dialplans` (FusionPBX Lua handler reads this).
 After creating/updating a pair, clear the dialplan cache: `rm /var/cache/fusionpbx/dialplan.{domain}`
@@ -96,7 +92,6 @@ boss-secretary-dialplan.php
 boss-secretary-list.php
 boss-secretary-mode.php
 boss-secretary-update.php
-boss-secretary-busy-check.lua
 call-broadcast-clone.php
 call-broadcast-create.php
 call-broadcast-delete.php
