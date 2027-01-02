@@ -6,6 +6,7 @@
 // see voicemail-greeting-helper.php. Without it the greeting stays as it is.
 
 require_once __DIR__ . '/voicemail-greeting-helper.php';
+require_once dirname(__DIR__) . '/lib/voicemail_password.php';
 
 $required_params = array('voicemailUuid');
 
@@ -14,7 +15,7 @@ function do_action($body) {
     $database = new database;
 
     // Verify voicemail exists
-    $sql = "SELECT v.voicemail_uuid, v.voicemail_id, v.domain_uuid, d.domain_name
+    $sql = "SELECT v.voicemail_uuid, v.voicemail_id, v.voicemail_password, v.domain_uuid, d.domain_name
             FROM v_voicemails v JOIN v_domains d ON d.domain_uuid = v.domain_uuid
             WHERE v.voicemail_uuid = :uuid";
     $vm = $database->select($sql, array('uuid' => $voicemail_uuid), 'row');
@@ -27,6 +28,14 @@ function do_action($body) {
     $params = array('uuid' => $voicemail_uuid);
 
     if (isset($body->password)) {
+        // The portal sends the whole form with every save. Only a CHANGED password is checked, or nobody
+        // could change another field of a box whose password is an old one with letters.
+        if ($body->password !== $vm['voicemail_password']) {
+            $problem = voicemail_password_problem($body->password);
+            if ($problem !== null) {
+                return array('success' => false, 'message' => $problem);
+            }
+        }
         $updates[] = "voicemail_password = :password";
         $params['password'] = $body->password;
     }
