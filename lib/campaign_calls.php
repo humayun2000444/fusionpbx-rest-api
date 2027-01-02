@@ -201,6 +201,8 @@ function campaign_state($database, $broadcast, $many, $agents) {
     $now = $database->select(
         "SELECT (SELECT COUNT(*) FROM v_call_broadcast_leads l WHERE l.call_broadcast_uuid = b.call_broadcast_uuid
                  AND (l.lead_status = 'pending' OR (l.lead_status = 'retry_pending' AND l.next_retry_at <= NOW()))) AS waiting,
+                (SELECT COUNT(*) FROM v_call_broadcast_leads l WHERE l.call_broadcast_uuid = b.call_broadcast_uuid
+                 AND l.lead_status = 'calling' AND l.last_attempt_at <= NOW()) AS calling,
                 EXTRACT(EPOCH FROM LOCALTIMESTAMP - b.broadcast_last_run) AS since_start,
                 EXTRACT(EPOCH FROM LOCALTIMESTAMP - (SELECT MAX(l.last_attempt_at) FROM v_call_broadcast_leads l
                  WHERE l.call_broadcast_uuid = b.call_broadcast_uuid AND l.last_attempt_at <= NOW())) AS since_last_call
@@ -226,6 +228,8 @@ function campaign_state($database, $broadcast, $many, $agents) {
         "sinceStart" => floatval($now['since_start']),
         "sinceLastCall" => $now['since_last_call'] === null ? null : floatval($now['since_last_call']),
         "waiting" => intval($now['waiting']),
+        // ringing, waiting for an agent or talking, whoever placed them; not those that the switch's clock places later
+        "calling" => intval($now['calling']),
         "calls" => $calls
     );
     if ($predictive && $agents) {

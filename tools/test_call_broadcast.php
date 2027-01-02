@@ -363,13 +363,13 @@ is("$zone: Start counts the numbers that will be called", array($r['success'], $
 $r = $ask(); $x = $r[0]; $since = array($x['sinceStart'], $x['sinceLastCall']); unset($x['sinceStart']);
 is("$zone: what all calls have in common", array(count($r), $x), array(1, array("callBroadcastUuid" => $u, "domainUuid" => $D, "domainName" => "shop.example.com", "callerIdName" => "Shop",
     "callerIdNumbers" => array("09600000001", "09600000002"), "accountCode" => "shop", "tollAllow" => "local", "avmd" => true, "destination" => "7801", "recording" => "", "predictive" => false,
-    "concurrent" => 2, "spacing" => 30.0, "startDelay" => 3.0, "sinceLastCall" => null, "waiting" => 3, "calls" => array())));
+    "concurrent" => 2, "spacing" => 30.0, "startDelay" => 3.0, "sinceLastCall" => null, "waiting" => 3, "calling" => 0, "calls" => array())));
 is("$zone: and how long it runs", $since[0] >= 0 && $since[0] < 2, true);
 $first = $give($u, 2); $row = q("SELECT * FROM v_call_broadcast_leads WHERE phone_number = :p", array("p" => $a), 'row');
 is("$zone: it gets the numbers in the order of the list", array($numbers($first), $first[0]['attempt'], $first[0]['lead']), array(array($a, $b), 1, $row['call_broadcast_lead_uuid']));
 is("$zone: they are being called, and the call's id is that of its record", array(leads()[$a], $row['call_uuid'], $row['xml_cdr_uuid']), array('calling/1', $first[0]['callUuid'], $first[0]['callUuid']));
 is("$zone: with a ticket each", array_keys(event_socket::$hash), array_column($first, 'callUuid'));
-$x = $ask(); is("$zone: the next group", array($x[0]['waiting'], $x[0]['sinceLastCall'] < 2, $numbers($give($u, 2)), $numbers($give($u, 2))), array(1, true, array($e), array()));
+$x = $ask(); is("$zone: the next group", array($x[0]['waiting'], $x[0]['calling'], $x[0]['sinceLastCall'] < 2, $numbers($give($u, 2)), $numbers($give($u, 2))), array(1, 2, true, array($e), array()));
 is("$zone: the switch's clock has nothing", event_socket::$waiting, array());
 $s = act_lead_status(body($u))['summary']; is("$zone: the page sees them", array($s['pending'], $s['calling']), array(0, 3));
 is("$zone: a second click on Start changes nothing", array(act_start(body($u))['scheduledCalls'], leads()[$a], leads()[$e]), array(0, 'calling/1', 'calling/1'));
@@ -431,6 +431,7 @@ $u = campaign(array($a, $b, $c, $e, $f)); act_start(body($u)); $calls = $give($u
 event_socket::$lives = false; pass(100); minute(); is("$zone: away for a moment", array(event_socket::$waiting, leads()[$c]), array(array(), 'pending/0'));
 pass(60); minute(); is("$zone: away for longer: the clock places what waits, as without it", array(event_socket::phones(), array_column(event_socket::$waiting, 'delay'), leads()[$c]), array(array($c, $e, $f), array(3.0, 3.0, 33.0), 'calling/1'));
 minute(); is("$zone: once", count(event_socket::$waiting), 3);
+pass(5); event_socket::$lives = true; $x = $ask(); event_socket::$lives = false; is("$zone: back again, it knows whose phone rings, and who is called later by the clock does not count", array($x[0]['calling'], $x[0]['waiting']), array(2, 0));
 event_socket::$waiting = array(); pass(141); minute(); is("$zone: and the retries", array(event_socket::phones(), leads()[$a]), array(array($a), 'calling/2/NO_ANSWER'));
 $row = q("SELECT call_uuid FROM v_call_broadcast_leads WHERE phone_number = :p", array("p" => $a), 'row'); is("$zone: a call of the clock has no id that is known", $row['call_uuid'], null);
 record($a, 0, 8); pass(5); minute(); is("$zone: and is found by its number", leads()[$a], 'answered/2/8s/NORMAL_CLEARING');
