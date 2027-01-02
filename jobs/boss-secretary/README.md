@@ -34,6 +34,7 @@ Nothing of this is repaired here, because it runs on servers that are in use.
 - The pair's `ring_timeout` does nothing when the secretary has an extension in the domain: FusionPBX's row `user_exists` sets the time of
   that extension after it.
 - A secretary who dials the boss without a speed dial comes out at her own number, unless she is on the list of VIPs.
+- A secretary who is a boss herself does not get a call back that she has passed on and the boss refuses. The call ends then.
 
 ## Install
 
