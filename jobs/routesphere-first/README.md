@@ -57,6 +57,19 @@ numbers".
 - `multiset` sets several values in one step, with the sign after `^^` between them. Each step of a call costs FreeSWITCH more than a millisecond of its
   processor, whatever it does, because it tells every listener that the step begins and that it is over.
 
+## Watching a domain
+
+A new row has no feature, so RouteSphere may do nothing: FusionPBX runs every call of the domain, and RouteSphere writes into its log what it would have
+done. It is the last look before RouteSphere runs the first call of a customer. After a day, compare the two:
+
+    dialplan.php on <domain>                          on the PBX; a step takes some milliseconds longer from now on
+    shadow.py legs <log> <domain> > ids               where RouteSphere's log is (the program belongs to the testbed's tools)
+    flows.sh < ids > lists                            on the PBX, as root: FreeSWITCH's own list for each of these legs
+    shadow.py live lists <log>                        where the log is
+
+The last one says how many lists are the same, names each difference, and says what RouteSphere would have left to FusionPBX and why. `flows.sh` only reads, by the
+call's id. Its answer holds the customer's numbers: keep it in a file that nobody else can read (`umask 077`), and delete it afterwards.
+
 ## Before all other rows: the word `first`
 
     php dialplan.php does <domain> first outside extension incoming time ivr group codes queue conference broadcast
