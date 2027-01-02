@@ -40,6 +40,28 @@ if (!function_exists('cdr_outbound_stamp')) {
     }
 }
 
+/**
+ * The company's number on a campaign's calls whose records keep no details: the campaign's own one, when it has only one.
+ * Answers record id => number.
+ */
+function cdr_campaign_numbers($database, $domain_uuid, $records) {
+    if (!$records) { return array(); }
+    $parameters = array('domain_uuid' => $domain_uuid);
+    foreach ($records as $i => $id) { $parameters["record$i"] = $id; }
+    $rows = $database->select(
+        "SELECT l.xml_cdr_uuid, b.broadcast_caller_id_number
+           FROM v_call_broadcast_leads l
+           JOIN v_call_broadcasts b ON b.call_broadcast_uuid = l.call_broadcast_uuid
+          WHERE l.domain_uuid = :domain_uuid AND l.xml_cdr_uuid IN (:record" . implode(', :record', array_keys($records)) . ")",
+        $parameters, 'all');
+    $numbers = array();
+    foreach (is_array($rows) ? $rows : array() as $r) {
+        $number = trim((string) $r['broadcast_caller_id_number']);
+        if ($number !== '' && strpos($number, ',') === false) { $numbers[$r['xml_cdr_uuid']] = $number; }
+    }
+    return $numbers;
+}
+
 function do_action($body) {
     $where = array("c.domain_uuid = :domain_uuid", "c.direction = 'outbound'");
     $parameters = array('domain_uuid' => $body->domain_uuid);
@@ -85,6 +107,11 @@ function do_action($body) {
         $parameters, 'all');
     if (!is_array($rows)) { $rows = array(); }
 
+    // A server can keep no details of its calls (Default Settings, cdr/format "none")
+    $without = array();
+    foreach ($rows as $r) { if ($r['campaign_shows'] === '') { $without[] = $r['xml_cdr_uuid']; } }
+    $numbers = cdr_campaign_numbers($database, $body->domain_uuid, $without);
+
     $calls = array();
     foreach ($rows as $r) {
         $start_epoch = (int) $r['start_epoch'];
@@ -119,7 +146,7 @@ function do_action($body) {
             'start_epoch' => $start_epoch,
             'end_epoch' => $end_epoch,
             // For an outbound call the "DID" is the caller ID the customer saw.
-            'did' => $one_leg ? $r['campaign_shows'] : $r['caller_id_number'],
+            'did' => $one_leg ? ($r['campaign_shows'] !== '' ? $r['campaign_shows'] : ($numbers[$r['xml_cdr_uuid']] ?? '')) : $r['caller_id_number'],
             'destination' => $one_leg ? $r['caller_id_number'] : $r['destination_number'],
             'customer_number' => $one_leg ? $r['caller_id_number'] : $r['destination_number'],
             'answered' => $answered,
