@@ -154,6 +154,11 @@ another version of this job wrote, is never written over: `show` says "DIFFERS",
   below. The scripts for follow me and the voicemail are FusionPBX's, as before. With FusionPBX stays a leg that FreeSWITCH made inside
   itself (`loopback`, for example for a ring group's member that is an outside number).
 
+  Two features of our own API belong to it. A boss with a secretary (jobs/boss-secretary): RouteSphere does what the script
+  `boss-secretary-busy-check.lua` does, and the script does not run. Whoever changes one of the two changes the other. And an extension of
+  another branch, `<prefix><extension>` (`actions/branch-dialplan-generate.php`): the leg rings the phone in the other domain directly, as the
+  row says. The rows of that domain do not count for such a call, and that domain need not have moved.
+
 - **`incoming`:** somebody calls one of the domain's incoming numbers. RouteSphere gives the leg the steps that FusionPBX has for the number
   (record the call, the tone while it rings, where it goes). This also needs the row in `public`.
 

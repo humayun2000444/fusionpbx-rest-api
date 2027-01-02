@@ -33,7 +33,7 @@ Nothing of this is repaired here, because it runs on servers that are in use.
 - Of the prefix only the first word arrives, and no prefix at all becomes `Boss:`.
 - The pair's `ring_timeout` does nothing when the secretary has an extension in the domain: FusionPBX's row `user_exists` sets the time of
   that extension after it.
-- A secretary who dials the boss without a speed dial calls herself, unless she is on the list of VIPs.
+- A secretary who dials the boss without a speed dial comes out at her own number, unless she is on the list of VIPs.
 
 ## Install
 
