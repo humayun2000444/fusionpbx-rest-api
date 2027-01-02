@@ -64,6 +64,7 @@ From one of the live servers, 2027-01-02, with addresses and keys taken out befo
 - the address and the key of the smart IVR, as said above.
 
 A `set_toll_allow.lua` from before 2026-12-04 has the database password in its text. Replace such a one with `--force`.
+The action `outbound-route-create` writes this file too when it is missing, with the same text: change both together.
 
 ## Undo
 

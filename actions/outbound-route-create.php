@@ -268,54 +268,37 @@ function do_action($body) {
     $xml_2 = generate_dialplan_xml($dialplan_uuid_2, $body->dialplan_name, $dialplan_continue_2);
     update_dialplan_xml($dialplan_uuid_2, $xml_2);
 
-    // Ensure the Lua script exists on the server
+    // Ensure the Lua script exists on the server. The same text as jobs/call-scripts/set_toll_allow.lua, which is
+    // not deployed with this API: change both. It asks through FusionPBX's own class, so no password stands in it.
     if ($toll_allow_type) {
         $lua_path = '/usr/share/freeswitch/scripts/set_toll_allow.lua';
         if (!file_exists($lua_path)) {
-            $conf_file = file_exists('/etc/fusionpbx/config.conf') ? '/etc/fusionpbx/config.conf' : '/usr/local/etc/fusionpbx/config.conf';
-            $db_password = '';
-            $db_user = 'fusionpbx';
-            $db_name = 'fusionpbx';
-            $db_host = '127.0.0.1';
-            if (file_exists($conf_file)) {
-                $lines = file($conf_file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-                foreach ($lines as $line) {
-                    if (strpos($line, 'database.0.password') !== false) {
-                        $db_password = trim(explode('=', $line, 2)[1]);
-                    } elseif (strpos($line, 'database.0.username') !== false) {
-                        $db_user = trim(explode('=', $line, 2)[1]);
-                    } elseif (strpos($line, 'database.0.name') !== false) {
-                        $db_name = trim(explode('=', $line, 2)[1]);
-                    } elseif (strpos($line, 'database.0.host') !== false) {
-                        $db_host = trim(explode('=', $line, 2)[1]);
-                    }
-                }
-            }
             $lua_content = <<<'LUA'
+-- Refresh toll_allow from database on every outbound call
+-- This overrides the stale registration-cached value
+-- 2026-12-04: uses FusionPBX's Database class, which reads /etc/fusionpbx/config.conf,
+-- instead of a hard-coded DSN with the database password; the query is parameterised.
 local caller = session:getVariable("caller_id_number")
 local domain = session:getVariable("domain_name")
+
 if caller and domain then
-    local dbh = freeswitch.Dbh("pgsql://hostaddr=__DB_HOST__ dbname=__DB_NAME__ user=__DB_USER__ password=__DB_PASS__")
-    if dbh:connected() then
-        local sql = string.format(
-            "SELECT e.toll_allow FROM v_extensions e JOIN v_domains d ON e.domain_uuid = d.domain_uuid WHERE e.extension = '%s' AND d.domain_name = '%s' AND e.enabled = 'true' LIMIT 1",
-            caller:gsub("'", "''"), domain:gsub("'", "''")
-        )
-        dbh:query(sql, function(row)
+    local Database = require "resources.functions.database"
+    local dbh = Database.new('system')
+    if dbh and dbh:connected() then
+        local sql = "SELECT e.toll_allow FROM v_extensions e JOIN v_domains d ON e.domain_uuid = d.domain_uuid WHERE e.extension = :extension AND d.domain_name = :domain_name AND e.enabled = 'true' LIMIT 1"
+        dbh:query(sql, {extension = caller, domain_name = domain}, function(row)
             if row.toll_allow and row.toll_allow ~= "" then
                 session:setVariable("toll_allow", row.toll_allow)
                 freeswitch.consoleLog("NOTICE", "[set_toll_allow] Refreshed toll_allow=" .. row.toll_allow .. " for " .. caller .. "@" .. domain .. "\n")
             end
         end)
         dbh:release()
+    else
+        freeswitch.consoleLog("ERR", "[set_toll_allow] Failed to connect to database\n")
     end
 end
+
 LUA;
-            $lua_content = str_replace(
-                array('__DB_HOST__', '__DB_NAME__', '__DB_USER__', '__DB_PASS__'),
-                array($db_host, $db_name, $db_user, $db_password),
-                $lua_content
-            );
             @file_put_contents($lua_path, $lua_content);
             @chmod($lua_path, 0644);
         }
@@ -338,9 +321,9 @@ LUA;
                 . '</extension>';
 
             $sql = "INSERT INTO v_dialplans (dialplan_uuid, domain_uuid, app_uuid, dialplan_name,
-                    dialplan_context, dialplan_order, dialplan_enabled, dialplan_description, dialplan_xml, insert_date)
+                    dialplan_context, dialplan_continue, dialplan_order, dialplan_enabled, dialplan_description, dialplan_xml, insert_date)
                     VALUES (:dialplan_uuid, :domain_uuid, :app_uuid, 'toll_allow_refresh',
-                    :dialplan_context, 21, 'true', 'Refresh toll_allow from DB on every outbound call', :dialplan_xml, NOW())";
+                    :dialplan_context, 'true', 21, 'true', 'Refresh toll_allow from DB on every outbound call', :dialplan_xml, NOW())";
             $parameters = array(
                 "dialplan_uuid" => $refresh_uuid,
                 "domain_uuid" => $route_domain_uuid,
@@ -350,6 +333,10 @@ LUA;
             );
             $database = new database;
             $database->execute($sql, $parameters);
+
+            // FusionPBX's page makes the XML out of these rows: without them, saving the entry there would empty it.
+            insert_detail($refresh_uuid, $route_domain_uuid, 'condition', 'destination_number', '^(0\d{10}|880\d{10}|(00|\+)\d+)$', 0, 10);
+            insert_detail($refresh_uuid, $route_domain_uuid, 'action', 'lua', 'set_toll_allow.lua', 0, 20);
         }
     }
 
