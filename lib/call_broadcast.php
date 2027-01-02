@@ -106,6 +106,18 @@ if (!function_exists('broadcast_default_toll_allow')) {
     }
 }
 
+if (!function_exists('broadcast_ensure_dialer')) {
+    /** The dialer, which paces the predictive campaigns, is started when it does not run. Returns whether it had to be. */
+    function broadcast_ensure_dialer() {
+        $pid_file = '/var/run/fusionpbx/dialer.pid';
+        $pid = file_exists($pid_file) ? trim(file_get_contents($pid_file)) : '';
+        if ($pid && file_exists("/proc/$pid")) return false;
+        $dialer_script = '/var/www/fusionpbx/app/rest_api/actions/call-broadcast-dialer.php';
+        exec("nohup php $dialer_script > /dev/null 2>&1 &");
+        return true;
+    }
+}
+
 /**
  * What all calls of one campaign have in common, checked before any of it goes into
  * a command. Returns array('error' => ...) when the campaign cannot be dialled.
@@ -248,6 +260,13 @@ function broadcast_leads_now() {
                     CASE WHEN $waiting AND attempts > 1 THEN CAST(last_attempt_at AS timestamptz)
                          ELSE CAST(next_retry_at AS timestamptz) END AS next_retry_at
              FROM v_call_broadcast_leads) AS leads";
+}
+
+/** How many numbers of the campaign wait for their first call. */
+function broadcast_waiting($database, $call_broadcast_uuid) {
+    $row = $database->select("SELECT COUNT(*) AS waiting FROM " . broadcast_leads_now() . "
+        WHERE call_broadcast_uuid = :uuid AND lead_status = 'pending'", array("uuid" => $call_broadcast_uuid), "row");
+    return empty($row) ? 0 : intval($row['waiting']);
 }
 
 /**

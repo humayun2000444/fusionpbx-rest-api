@@ -16,7 +16,7 @@ set_error_handler(function ($no, $text, $file, $line) { throw new ErrorException
 
 /** The switch: remembers what is waiting, and when its turn is. */
 class event_socket {
-    static $up = true; static $sent = array(); static $waiting = array(); static $live = array(); static $then = null;
+    static $up = true; static $sent = array(); static $waiting = array(); static $live = array(); static $then = null; static $cancelled = null; static $agents = '';
     static function create() { return new self; }
     function is_connected() { return self::$up; }
     static function command($cmd) {
@@ -29,9 +29,11 @@ class event_socket {
     }
     static function api($cmd) {
         if (strpos($cmd, 'uuid_exists ') === 0) return in_array(substr($cmd, 12), self::$live, true) ? 'true' : 'false';
+        if ($cmd === 'callcenter_config queue list agents 3000@shop.example.com') return self::$agents;
         if (strpos($cmd, 'sched_del ') === 0) {
             $group = substr($cmd, 10);
             self::$waiting = array_values(array_filter(self::$waiting, function ($w) use ($group) { return $w['group'] !== $group; }));
+            if (self::$cancelled) { $f = self::$cancelled; self::$cancelled = null; $f(); } // what somebody does in that moment
         }
         return '+OK';
     }
@@ -53,15 +55,18 @@ class database {
 class settings { static $dir; function __construct($a) {} function get($c, $s, $d) { return self::$dir; } }
 function uuid() { $h = bin2hex(random_bytes(16)); return substr($h, 0, 8) . '-' . substr($h, 8, 4) . '-4' . substr($h, 13, 3) . '-8' . substr($h, 17, 3) . '-' . substr($h, 20); }
 
+/** Starting the real one would dial. */
+function broadcast_ensure_dialer() { event_socket::$sent[] = 'dialer'; return true; }
+
 $root = dirname(__DIR__);
 require_once "$root/lib/input_validation.php";
 require_once "$root/lib/call_broadcast.php";
 // Every action is a do_action(): each gets a name of its own here
-foreach (array('start', 'stop', 'pause', 'retry', 'report', 'lead-status', 'list') as $a) {
+foreach (array('start', 'stop', 'pause', 'retry', 'report', 'lead-status', 'list', 'clone', 'details') as $a) {
     eval('?>' . str_replace('function do_action(', 'function act_' . strtr($a, '-', '_') . '(', file_get_contents("$root/actions/call-broadcast-$a.php")));
 }
 $dialer = file_get_contents("$root/actions/call-broadcast-dialer.php");
-preg_match('/^function sync_cdr_for_predictive\(.*?^\}/ms', $dialer, $m); eval($m[0]);
+foreach (array('sync_cdr_for_predictive', 'get_available_agents', 'originate_call') as $f) { preg_match('/^function ' . $f . '\(.*?^\}/ms', $dialer, $m); eval($m[0]); }
 function dialer_log($m) {}
 
 database::$pdo = new PDO(isset($argv[1]) ? $argv[1] : 'pgsql:dbname=fusionpbx', null, null, array(PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION));
@@ -274,6 +279,25 @@ pass(400); minute(); is("$zone: a call without a record is closed", array(leads(
 q("UPDATE v_call_broadcasts SET broadcast_phone_numbers = :n", array("n" => "$b\n$c")); event_socket::reset(); act_start(body($u));
 is("$zone: a second run calls the list as it is now, and forgets the old result", array(event_socket::phones(), leads()), array(array($b, $c), array($a => 'answered/1/20s/NORMAL_CLEARING', $b => 'calling/1', $c => 'calling/1')));
 
+// ---- Start pressed twice: the second click finds the campaign running, and nobody is called again
+$u = campaign(array($a, $b, $c, $e)); $r = act_start(body($u)); $r2 = act_start(body($u));
+is("$zone: a second click at once: the same calls wait", array($r2['success'], $r2['scheduledCalls'], array_keys($r2) === array_keys($r), event_socket::phones()), array(true, 4, true, array($a, $b, $c, $e)));
+pass(40); record($a, 37, 30); record($b, 37, 0, 'NO_ANSWER'); minute(); $was = leads(); $r2 = act_start(body($u));
+is("$zone: a second click later: who has answered is not called again", array($r2['success'], $r2['scheduledCalls'], leads(), count(event_socket::$waiting)), array(true, 0, $was, 0));
+act_stop(body($u)); act_start(body($u)); is("$zone: after Stop it is a new run", array_unique(array_values(leads())), array('calling/1'));
+$u = campaign(array($a), array("broadcast_pacing_mode" => "predictive", "broadcast_destination_data" => "3000", "broadcast_dial_ratio" => 1.4)); $r = act_start(body($u));
+q("UPDATE v_call_broadcast_leads SET lead_status = 'answered', attempts = 1"); q("UPDATE v_call_broadcasts SET broadcast_current_dial_ratio = 1.1"); $r2 = act_start(body($u));
+is("$zone: a predictive campaign too", array(array_keys($r2) === array_keys($r), leads(), q("SELECT broadcast_current_dial_ratio AS r FROM v_call_broadcasts", array(), 'row')['r']), array(true, array($a => 'answered/1'), '1.10'));
+// whoever places calls is quick: the number is being called while Start still goes through the list
+$u = campaign(array($a, $b)); act_start(body($u)); act_stop(body($u)); q("UPDATE v_call_broadcasts SET broadcast_status = 'paused'"); q("UPDATE v_call_broadcast_leads SET lead_status = 'pending'"); event_socket::reset();
+event_socket::$cancelled = function () use ($a) { q("UPDATE v_call_broadcast_leads SET lead_status = 'calling', attempts = 1, last_attempt_at = NOW() WHERE phone_number = :p", array("p" => $a)); };
+act_start(body($u)); is("$zone: a number that is being called for this run already is not called twice", array(event_socket::phones(), leads()[$a]), array(array($b), 'calling/1/STOPPED'));
+
+// ---- a copy of a daily campaign
+$u = campaign(array($a), array("broadcast_schedule_enabled" => "true", "broadcast_schedule_type" => "daily", "broadcast_schedule_end_date" => "2099-12-31", "broadcast_schedule_time" => "10:00:00"));
+$r = act_clone(body($u)); $r2 = act_details((object) array("callBroadcastUuid" => $r['callBroadcastUuid'], "domain_uuid" => $D, "domainUuid" => $D))['broadcast'];
+is("$zone: a copy keeps the last day, and does not start by itself", array($r['success'], $r2['broadcast_schedule_type'], $r2['broadcast_schedule_end_date'], $r2['broadcast_schedule_time'], $r2['broadcast_schedule_enabled']), array(true, 'daily', '2099-12-31', '10:00:00', false));
+
 // ---- again by hand
 $u = campaign(array($a, $b, $c, $e), array("broadcast_retry_enabled" => "false", "broadcast_concurrent_limit" => 3)); act_start(body($u)); pass(20);
 record($a, 17, 30); record($b, 17, 0, 'NO_ANSWER'); record($c, 17, 0, 'UNALLOCATED_NUMBER'); minute(); act_stop(body($u)); event_socket::reset();
@@ -309,6 +333,14 @@ $r = $run(array("broadcast_schedule_enabled" => "false")); is("$zone: switched o
 $r = $run(array("broadcast_schedule_type" => "daily"), "UPDATE v_call_broadcasts SET update_date = NOW()"); is("$zone: saved after its time: tomorrow", $r[0], 0);
 $r = $run(array("broadcast_destination_type" => "playback", "broadcast_destination_data" => "gone.wav")); is("$zone: cannot start: shown as failed", array($r[0], status()), array(0, 'failed'));
 q("UPDATE v_call_broadcasts SET broadcast_destination_data = 'eid offer.wav'"); is("$zone: and tried again a minute later", array(broadcast_start_due($db, 'act_start', $log), status()), array(1, 'running'));
+
+// ---- the predictive dialer asks and dials through FusionPBX's own connection, with the server's login
+$u = campaign(array($a), array("broadcast_pacing_mode" => "predictive", "broadcast_destination_data" => "3000"));
+event_socket::$agents = "name|instance_id|uuid|type|contact|status|state|max_no_answer\nann|single_box||callback|user/1|Available|Waiting|3\nbob|single_box||callback|user/2|Available|In a queue call|3\n"
+    . "eve|single_box||callback|user/3|Logged Out|Waiting|3\njoe|single_box||callback|user/4|Available|Waiting|3\n+OK\n";
+is("$zone: dialer: the free agents", get_available_agents('3000', 'shop.example.com'), array('available' => 2, 'on_call' => 1, 'total' => 5));
+originate_call(array("call_broadcast_lead_uuid" => uuid(), "phone_number" => $a), q("SELECT * FROM v_call_broadcasts", array(), 'row'), 'shop.example.com', $db);
+is("$zone: dialer: the call", preg_match('/^bgapi originate \{\^\^:origination_uuid=[0-9a-f-]{36}:.*:call_broadcast_uuid=' . $u . '.*\}loopback\/' . $a . '\/shop\.example\.com 3000 XML shop\.example\.com$/', end(event_socket::$sent)), 1);
 
 // ---- the predictive dialer's own look at the records
 $pred = array("broadcast_pacing_mode" => "predictive", "broadcast_status" => "running", "broadcast_destination_type" => "queue", "broadcast_destination_data" => "3000");
