@@ -29,6 +29,10 @@ function do_action($body) {
                    AND call_center_agent_uuid = :agent_uuid";
     $database->execute($sql_delete, array("queue_uuid" => $queue_uuid, "agent_uuid" => $agent_uuid));
 
+    // or the next reload of this queue puts the agent in again
+    require_once "resources/switch.php";
+    remove_config_from_cache('configuration:callcenter.conf');
+
     // Remove tier in FreeSWITCH via Event Socket using FusionPBX class
     $queue_id = $tier['queue_extension'] . '@' . $tier['domain_name'];
 

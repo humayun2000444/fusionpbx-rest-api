@@ -69,6 +69,16 @@ foreach (glob("$root/actions/*.php") as $file) {
     check(basename($file) . ' clears the login of what it changes', preg_match($clears, $text) === 1);
 }
 
+// The queues, their agents and who works where: FreeSWITCH reads all of them out of one cached text, whenever a queue is loaded again. With an
+// old text the queue gets its old settings and agents back. An agent's status alone changes all day, and FreeSWITCH is told by a command.
+foreach (glob("$root/actions/*.php") as $file) {
+    $text = file_get_contents($file);
+    if (!preg_match('/(?:insert\s+into|update|delete\s+from)\s+v_call_center_(?:queues|agents|tiers)\b/i', $text) || basename($file) === 'call-center-agent-set-status.php') { continue; }
+    $cleared = strpos($text, "remove_config_from_cache('configuration:callcenter.conf')");
+    $loaded = preg_match('/callcenter_config queue (?:re)?load /', $text, $command, PREG_OFFSET_CAPTURE) ? $command[0][1] : strlen($text);
+    check(basename($file) . ' clears the text of the queues before one is loaded', $cleared !== false && $cleared < $loaded);
+}
+
 // An IVR menu inside another one: FreeSWITCH gets both in one text, which belongs to the outer one. 3 is inside 2, and 2 inside 1.
 function uuid() { return '00000000-0000-4000-8000-00000000000f'; }
 class database {
