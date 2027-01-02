@@ -14,10 +14,16 @@
  * on a server without one, and a retry sent no toll_allow, so it matched no outbound
  * route where routes ask for it. There is one now: broadcast_call_command().
  *
+ * In a domain where RouteSphere runs the campaigns, it paces and places the calls instead:
+ * lib/campaign_calls.php. Everything else here is for both ways.
+ *
  * Needs lib/input_validation.php and FusionPBX's database, settings and event_socket
  * classes. All time arithmetic is left to the database: the columns hold its clock,
  * which is not PHP's time zone on every server.
  */
+
+require_once __DIR__ . '/routesphere.php';
+require_once __DIR__ . '/campaign_calls.php';
 
 // Broadcast values end up in the originate command that places each call:
 // the destination as the extension to dial (for 'playback', a file name in a
@@ -116,6 +122,15 @@ if (!function_exists('broadcast_ensure_dialer')) {
         exec("nohup php $dialer_script > /dev/null 2>&1 &");
         return true;
     }
+}
+
+/**
+ * Paced by the free agents of its queue. A playback campaign has no agents, so that
+ * would read zero and never dial at all: those are paced by the concurrent limit.
+ */
+function broadcast_is_predictive($broadcast) {
+    return isset($broadcast['broadcast_pacing_mode']) && $broadcast['broadcast_pacing_mode'] === 'predictive'
+        && trim((string) $broadcast['broadcast_destination_type']) !== 'playback';
 }
 
 /**
@@ -299,6 +314,37 @@ function broadcast_skip_blocked($database, $call_broadcast_uuid, $domain_uuid) {
     );
 }
 
+/** The number goes into the originate command: a lead that is not a plain number is failed, not dialled. */
+function broadcast_refuse_number($database, $lead) {
+    if (rest_is_phone_number($lead['phone_number'])) return false;
+    $database->execute(
+        "UPDATE v_call_broadcast_leads SET lead_status = 'failed', hangup_cause = 'INVALID_NUMBER_FORMAT',
+         next_retry_at = NULL, update_date = NOW() WHERE call_broadcast_lead_uuid = :lead",
+        array("lead" => $lead['call_broadcast_lead_uuid'])
+    );
+    return true;
+}
+
+/**
+ * Mark a waiting lead as being called, $delay seconds from now, in one step that also checks that the campaign still runs.
+ * Returns which attempt it is, or null: somebody else has it, or the campaign does not run. $call_uuid: the id of a call
+ * that RouteSphere places, and of its record.
+ */
+function broadcast_take_lead($database, $lead, $state, $delay, $call_uuid = null) {
+    $mine = $database->select(
+        "UPDATE v_call_broadcast_leads l
+         SET lead_status = 'calling', attempts = COALESCE(l.attempts, 0) + 1, next_retry_at = NULL, update_date = NOW(),
+             last_attempt_at = NOW() + make_interval(secs => " . floatval($delay) . "),
+             call_uuid = CAST(:call AS uuid), xml_cdr_uuid = COALESCE(CAST(:record AS uuid), l.xml_cdr_uuid)
+         FROM v_call_broadcasts b
+         WHERE l.call_broadcast_lead_uuid = :lead AND l.lead_status = :state
+           AND b.call_broadcast_uuid = l.call_broadcast_uuid AND b.broadcast_status = 'running'
+         RETURNING l.attempts",
+        array("lead" => $lead['call_broadcast_lead_uuid'], "state" => $state, "call" => $call_uuid, "record" => $call_uuid), "row"
+    );
+    return empty($mine) ? null : intval($mine['attempts']);
+}
+
 /**
  * Hand leads to the switch, the first call $delay seconds from now, 'concurrent' calls
  * together and the next group 'spacing' seconds later. $state is the lead_status to
@@ -307,6 +353,9 @@ function broadcast_skip_blocked($database, $call_broadcast_uuid, $domain_uuid) {
  * Each lead is marked before its call is placed, in one step that also checks that the
  * campaign still runs. So no number is called twice, and Stop and Pause work even while
  * a long list is still being placed.
+ *
+ * Where RouteSphere runs the campaigns, nothing is placed here: RouteSphere is told, and takes
+ * the numbers when their turn comes. Returned is how many wait for it.
  */
 function broadcast_place_leads($database, $plan, $state, $due = '', $delay = 3) {
     $uuid = $plan['call_broadcast_uuid'];
@@ -319,29 +368,16 @@ function broadcast_place_leads($database, $plan, $state, $due = '', $delay = 3) 
     );
     if (!is_array($leads)) return 0;
 
+    $routesphere = routesphere_runs_campaigns($database, $plan['domain_uuid']);
     $placed = 0;
     $group = 0;
     foreach ($leads as $lead) {
-        // The number goes into the originate command: a lead that is not a plain number is failed, not dialled
-        if (!rest_is_phone_number($lead['phone_number'])) {
-            $database->execute(
-                "UPDATE v_call_broadcast_leads SET lead_status = 'failed', hangup_cause = 'INVALID_NUMBER_FORMAT',
-                 next_retry_at = NULL, update_date = NOW() WHERE call_broadcast_lead_uuid = :lead",
-                array("lead" => $lead['call_broadcast_lead_uuid'])
-            );
+        if (broadcast_refuse_number($database, $lead)) continue;
+        if ($routesphere) {
+            $placed++;
             continue;
         }
-        $mine = $database->select(
-            "UPDATE v_call_broadcast_leads l
-             SET lead_status = 'calling', attempts = COALESCE(l.attempts, 0) + 1, next_retry_at = NULL, update_date = NOW(),
-                 last_attempt_at = NOW() + make_interval(secs => " . floatval($delay) . ")
-             FROM v_call_broadcasts b
-             WHERE l.call_broadcast_lead_uuid = :lead AND l.lead_status = :state
-               AND b.call_broadcast_uuid = l.call_broadcast_uuid AND b.broadcast_status = 'running'
-             RETURNING l.call_broadcast_lead_uuid",
-            array("lead" => $lead['call_broadcast_lead_uuid'], "state" => $state), "row"
-        );
-        if (empty($mine)) {
+        if (broadcast_take_lead($database, $lead, $state, $delay) === null) {
             $row = $database->select("SELECT broadcast_status FROM v_call_broadcasts WHERE call_broadcast_uuid = :uuid",
                 array("uuid" => $uuid), "row");
             if (empty($row) || $row['broadcast_status'] !== 'running') break;
@@ -355,8 +391,13 @@ function broadcast_place_leads($database, $plan, $state, $due = '', $delay = 3) 
             $group = 0;
         }
     }
+    if ($routesphere) routesphere_wake($uuid);
     return $placed;
 }
+
+/** What becomes of a lead whose call was not placed after all: it waits again, and that was not an attempt (SQL). */
+const BROADCAST_WAITS_AGAIN = "lead_status = CASE WHEN attempts > 1 THEN 'retry_pending' ELSE 'pending' END,
+    next_retry_at = CASE WHEN attempts > 1 THEN NOW() END, attempts = attempts - 1, last_attempt_at = NULL, update_date = NOW()";
 
 /**
  * Take back the calls whose turn has not come: they are waiting leads again, for Resume.
@@ -364,13 +405,11 @@ function broadcast_place_leads($database, $plan, $state, $due = '', $delay = 3) 
  */
 function broadcast_take_back($database, $call_broadcast_uuid) {
     $database->execute(
-        "UPDATE v_call_broadcast_leads
-         SET lead_status = CASE WHEN attempts > 1 THEN 'retry_pending' ELSE 'pending' END,
-             next_retry_at = CASE WHEN attempts > 1 THEN NOW() END,
-             attempts = attempts - 1, last_attempt_at = NULL, update_date = NOW()
+        "UPDATE v_call_broadcast_leads SET " . BROADCAST_WAITS_AGAIN . "
          WHERE call_broadcast_uuid = :uuid AND lead_status = 'calling' AND last_attempt_at > NOW()",
         array("uuid" => $call_broadcast_uuid)
     );
+    campaign_take_back($database, $call_broadcast_uuid);
 }
 
 /**
@@ -478,6 +517,51 @@ function broadcast_start_due($database, $start, $log) {
     return $started;
 }
 
+/** How a call that nobody took is filed: busy, no_answer or failed. */
+function broadcast_unanswered($database, $cause) {
+    $row = $database->select("SELECT " . BROADCAST_UNANSWERED . " AS unanswered FROM (SELECT CAST(:cause AS text) AS hangup_cause) AS ended",
+        array("cause" => $cause), "row");
+    return empty($row) ? 'failed' : $row['unanswered'];
+}
+
+/**
+ * Write down how one call ended. $call is the lead as it was read, with how its call ended: hangup_cause, billsec, duration,
+ * xml_cdr_uuid, unanswered (see BROADCAST_UNANSWERED), overdue, and abandoned if somebody answered and nobody talked with them.
+ * Returns whether the lead still waited for this: a call placed in the meantime keeps its own state.
+ */
+function broadcast_settle($database, $broadcast, $call) {
+    $status = isset($broadcast['broadcast_status']) ? $broadcast['broadcast_status'] : '';
+    $may_retry = isset($broadcast['broadcast_retry_enabled']) && $broadcast['broadcast_retry_enabled'] === 'true'
+        && intval($broadcast['broadcast_retry_max']) > 0 && in_array($status, array('running', 'paused'), true);
+    $causes = isset($broadcast['broadcast_retry_causes']) ? $broadcast['broadcast_retry_causes'] : '';
+    // The scheduler comes by once a minute. A shorter wait would also let the record of the attempt before count twice.
+    $interval = isset($broadcast['broadcast_retry_interval']) ? max(60, intval($broadcast['broadcast_retry_interval'])) : 300;
+
+    $cause = $call['hangup_cause'];
+    if (intval($call['billsec']) > 0) {
+        $result = 'answered';
+    } elseif ($may_retry && !intval($call['overdue']) && intval($call['attempts']) < intval($call['max_attempts'])
+              && broadcast_retry_cause($cause, $causes)) {
+        $result = 'retry_pending';
+    } else {
+        $result = $call['unanswered'];
+    }
+    $done = $database->select(
+        "UPDATE v_call_broadcast_leads
+         SET lead_status = :result, hangup_cause = :hangup, billsec = :billsec, call_duration = :duration, xml_cdr_uuid = :cdr,
+             next_retry_at = " . ($result === 'retry_pending' ? "NOW() + make_interval(secs => $interval)" : "NULL") . ",
+             abandoned = " . (empty($call['abandoned']) ? "false" : "true") . ", update_date = NOW()
+         WHERE call_broadcast_lead_uuid = :lead AND lead_status = 'calling' AND attempts = :attempts
+           AND call_uuid IS NOT DISTINCT FROM CAST(:call AS uuid)
+         RETURNING call_broadcast_lead_uuid",
+        array("result" => $result, "hangup" => $cause, "billsec" => intval($call['billsec']),
+              "duration" => intval($call['duration']), "cdr" => $call['xml_cdr_uuid'],
+              "lead" => $call['call_broadcast_lead_uuid'], "attempts" => $call['attempts'], "call" => $call['call_uuid']),
+        "row"
+    );
+    return !empty($done);
+}
+
 /**
  * Write down how the campaign's calls ended. Returns how many have.
  *
@@ -487,23 +571,21 @@ function broadcast_start_due($database, $start, $log) {
  * any record of the last 24 hours, so an earlier run, the attempt before, or the
  * customer's own call to the company settled a call that had not been made yet: the
  * report showed the wrong talk time and the number was not called again.
+ *
+ * A call of RouteSphere has one record, with an id that is known: campaign_sync().
  */
 function broadcast_sync_leads($database, $broadcast) {
-    $status = isset($broadcast['broadcast_status']) ? $broadcast['broadcast_status'] : '';
-    $may_retry = isset($broadcast['broadcast_retry_enabled']) && $broadcast['broadcast_retry_enabled'] === 'true'
-        && intval($broadcast['broadcast_retry_max']) > 0 && in_array($status, array('running', 'paused'), true);
-    $causes = isset($broadcast['broadcast_retry_causes']) ? $broadcast['broadcast_retry_causes'] : '';
-    // The scheduler comes by once a minute. A shorter wait would also let the record of the attempt before count twice.
-    $interval = isset($broadcast['broadcast_retry_interval']) ? max(60, intval($broadcast['broadcast_retry_interval'])) : 300;
+    $synced = campaign_sync($database, $broadcast);
 
     // A call to the same number weeks later is not this one
     $late = "make_interval(secs => " . BROADCAST_OVERDUE . ")";
 
     $ended = $database->select(
         "WITH placed AS (
-             SELECT call_broadcast_lead_uuid, phone_number, attempts, max_attempts, last_attempt_at
+             SELECT call_broadcast_lead_uuid, phone_number, attempts, max_attempts, last_attempt_at, call_uuid
              FROM v_call_broadcast_leads
              WHERE call_broadcast_uuid = :uuid AND lead_status = 'calling' AND last_attempt_at <= NOW()
+               AND (call_uuid = xml_cdr_uuid) IS NOT TRUE
          ), ended AS (
              SELECT xml_cdr_uuid, direction, caller_id_number, destination_number, hangup_cause, billsec, duration, start_stamp
              FROM v_xml_cdr
@@ -521,40 +603,15 @@ function broadcast_sync_leads($database, $broadcast) {
                AND r.direction IS DISTINCT FROM 'inbound'
          )
          SELECT DISTINCT ON (call_broadcast_lead_uuid)
-                call_broadcast_lead_uuid, attempts, max_attempts, xml_cdr_uuid, hangup_cause, billsec, duration,
+                call_broadcast_lead_uuid, attempts, max_attempts, call_uuid, xml_cdr_uuid, hangup_cause, billsec, duration,
                 " . BROADCAST_UNANSWERED . " AS unanswered,
                 CASE WHEN last_attempt_at < LOCALTIMESTAMP - make_interval(secs => " . BROADCAST_OVERDUE . ") THEN 1 ELSE 0 END AS overdue
          FROM hit
          ORDER BY call_broadcast_lead_uuid, billsec DESC NULLS LAST, start_stamp DESC",
         array("uuid" => $broadcast['call_broadcast_uuid'], "domain_uuid" => $broadcast['domain_uuid']), "all"
     );
-    if (!is_array($ended)) return 0;
-
-    $synced = 0;
-    foreach ($ended as $lead) {
-        $cause = $lead['hangup_cause'];
-        if (intval($lead['billsec']) > 0) {
-            $result = 'answered';
-        } elseif ($may_retry && !intval($lead['overdue']) && intval($lead['attempts']) < intval($lead['max_attempts'])
-                  && broadcast_retry_cause($cause, $causes)) {
-            $result = 'retry_pending';
-        } else {
-            $result = $lead['unanswered'];
-        }
-        // attempts as it was read: a call placed in the meantime keeps its own state
-        $done = $database->select(
-            "UPDATE v_call_broadcast_leads
-             SET lead_status = :result, hangup_cause = :hangup, billsec = :billsec, call_duration = :duration, xml_cdr_uuid = :cdr,
-                 next_retry_at = " . ($result === 'retry_pending' ? "NOW() + make_interval(secs => $interval)" : "NULL") . ",
-                 update_date = NOW()
-             WHERE call_broadcast_lead_uuid = :lead AND lead_status = 'calling' AND attempts = :attempts
-             RETURNING call_broadcast_lead_uuid",
-            array("result" => $result, "hangup" => $cause, "billsec" => intval($lead['billsec']),
-                  "duration" => intval($lead['duration']), "cdr" => $lead['xml_cdr_uuid'],
-                  "lead" => $lead['call_broadcast_lead_uuid'], "attempts" => $lead['attempts']),
-            "row"
-        );
-        if (!empty($done)) $synced++;
+    foreach (is_array($ended) ? $ended : array() as $call) {
+        if (broadcast_settle($database, $broadcast, $call)) $synced++;
     }
     return $synced;
 }
@@ -598,10 +655,18 @@ function broadcast_place_retries($database, $broadcast, $domain_name) {
  * A power campaign places its whole list at the start, and nothing used to end it: it
  * stayed "running", and a daily or weekly schedule, which waits for the run before it
  * to end, ran once and never again.
+ *
+ * With RouteSphere ($routesphere: see campaign_is_routespheres) the numbers wait here until their
+ * turn comes, and a long list takes hours. So nothing that waits is over before two hours have gone
+ * by in which nobody was called and no number was given back. A predictive campaign waits for its
+ * agents, however long.
  */
-function broadcast_close_finished($database, $broadcast) {
+function broadcast_close_finished($database, $broadcast, $routesphere = false) {
     $uuid = $broadcast['call_broadcast_uuid'];
     $since = "LOCALTIMESTAMP - make_interval(secs => " . BROADCAST_OVERDUE . ")";
+    $over = !$routesphere ? "" : (broadcast_is_predictive($broadcast) ? "AND false"
+        : "AND NOT EXISTS (SELECT 1 FROM v_call_broadcast_leads m WHERE m.call_broadcast_uuid = b.call_broadcast_uuid
+           AND (m.last_attempt_at > $since OR (m.lead_status IN ('pending', 'retry_pending') AND m.update_date > $since)))");
 
     // No call took place, or its record was lost (FreeSWITCH restarted, for one)
     $database->execute(
@@ -621,7 +686,7 @@ function broadcast_close_finished($database, $broadcast) {
          WHERE l.call_broadcast_uuid = :uuid AND b.call_broadcast_uuid = l.call_broadcast_uuid
            AND COALESCE(b.update_date, '-infinity') < NOW() - make_interval(secs => " . BROADCAST_OVERDUE . ")
            AND ((l.lead_status = 'retry_pending' AND l.next_retry_at < $since)
-                OR (l.lead_status = 'pending' AND b.broadcast_last_run < $since))",
+                OR (l.lead_status = 'pending' AND b.broadcast_last_run < $since)) $over",
         array("uuid" => $uuid)
     );
 
@@ -641,15 +706,40 @@ function broadcast_close_finished($database, $broadcast) {
 }
 
 /**
+ * The numbers that RouteSphere left waiting: it is not there any more, or may not run the campaign any more. They are placed
+ * as without it. Returns how many, or array('error' => ...).
+ *
+ * Not before nobody has called a number of the campaign for two minutes and one 'spacing': somebody may still be at it, and
+ * RouteSphere is often back by then.
+ */
+function broadcast_place_left($database, $broadcast, $domain_name) {
+    $quiet = "LOCALTIMESTAMP - make_interval(secs => " . (120 + intval($broadcast['broadcast_timeout'])) . ")";
+    $row = $database->select(
+        "SELECT b.call_broadcast_uuid FROM v_call_broadcasts b
+         WHERE b.call_broadcast_uuid = :uuid AND GREATEST(b.broadcast_last_run, b.update_date) < $quiet
+           AND EXISTS (SELECT 1 FROM v_call_broadcast_leads l WHERE l.call_broadcast_uuid = b.call_broadcast_uuid AND l.lead_status = 'pending')
+           AND NOT EXISTS (SELECT 1 FROM v_call_broadcast_leads l WHERE l.call_broadcast_uuid = b.call_broadcast_uuid AND l.last_attempt_at > $quiet)",
+        array("uuid" => $broadcast['call_broadcast_uuid']), "row"
+    );
+    if (empty($row)) return 0;
+
+    $plan = broadcast_call_plan($database, $broadcast, $broadcast['domain_uuid'], $domain_name);
+    if (isset($plan['error'])) return $plan;
+    $error = broadcast_switch_error();
+    if ($error !== null) return $error;
+    return broadcast_place_leads($database, $plan, 'pending');
+}
+
+/**
  * Results, retries and closing, every minute, for each campaign with something open.
- * A running predictive campaign is left out: the dialer does all three for it.
+ * The dialer does all three for a running predictive campaign. RouteSphere does the first two
+ * for a campaign that it runs; the clock writes down what RouteSphere could not report.
  * $log takes one line of text.
  */
 function broadcast_follow_up($database, $log) {
     $open = $database->select(
         "SELECT b.*, d.domain_name FROM v_call_broadcasts b JOIN v_domains d ON d.domain_uuid = b.domain_uuid
-         WHERE NOT (COALESCE(b.broadcast_status, 'idle') = 'running' AND COALESCE(b.broadcast_pacing_mode, 'power') = 'predictive')
-           AND (b.broadcast_status = 'running' OR EXISTS (SELECT 1 FROM v_call_broadcast_leads l
+         WHERE (b.broadcast_status = 'running' OR EXISTS (SELECT 1 FROM v_call_broadcast_leads l
                 WHERE l.call_broadcast_uuid = b.call_broadcast_uuid AND l.lead_status = 'calling'))",
         array(), "all"
     );
@@ -659,19 +749,107 @@ function broadcast_follow_up($database, $log) {
     }
     foreach ($open as $b) {
         try {
-            $ended = broadcast_sync_leads($database, $b);
-            $again = 0;
-            if ($b['broadcast_status'] === 'running' && $b['broadcast_retry_enabled'] === 'true') {
-                $again = broadcast_place_retries($database, $b, $b['domain_name']);
+            $runs = $b['broadcast_status'] === 'running';
+            $routesphere = $runs && routesphere_runs_campaigns($database, $b['domain_uuid']);
+            if ($runs && !$routesphere && $b['broadcast_pacing_mode'] === 'predictive') {
+                campaign_sync($database, $b); // the dialer knows nothing of the calls that RouteSphere has placed
+                continue;
             }
-            $completed = broadcast_close_finished($database, $b);
+            $ended = broadcast_sync_leads($database, $b);
+            $its = campaign_is_routespheres($database, $b);
+            $again = $left = 0;
+            if ($runs && !$routesphere) {
+                if ($b['broadcast_retry_enabled'] === 'true') $again = broadcast_place_retries($database, $b, $b['domain_name']);
+                if ($its) $left = broadcast_place_left($database, $b, $b['domain_name']);
+            }
+            $completed = broadcast_close_finished($database, $b, $its);
         } catch (Throwable $e) {
             $log("Broadcast '{$b['broadcast_name']}' ({$b['call_broadcast_uuid']}): " . $e->getMessage());
             continue;
         }
-        if ($ended || $again || $completed) {
+        if ($ended || $again || $left || $completed) {
             $log("Broadcast '{$b['broadcast_name']}' ({$b['call_broadcast_uuid']}): $ended calls ended, "
-                . (is_array($again) ? "retry failed: {$again['error']}" : "$again called again") . ($completed ? ", completed" : ""));
+                . (is_array($again) ? "retry failed: {$again['error']}" : "$again called again")
+                . ($left ? ", without RouteSphere: " . (is_array($left) ? $left['error'] : "$left called") : "") . ($completed ? ", completed" : ""));
         }
     }
+}
+
+// ---- predictive campaigns: for the dialer (actions/call-broadcast-dialer.php) and for RouteSphere
+
+/**
+ * Get available (idle) agent count for a queue
+ * Queries FreeSWITCH call center module via ESL
+ */
+function get_available_agents($queue_name, $domain_name) {
+    // Build full queue name: queue_name@domain_name
+    $full_queue_name = $queue_name . '@' . $domain_name;
+
+    $response = (string) event_socket::api("callcenter_config queue list agents $full_queue_name");
+
+    $available = 0;
+    $total = 0;
+    $on_call = 0;
+
+    $lines = explode("\n", $response);
+    foreach ($lines as $line) {
+        $line = trim($line);
+        if (empty($line) || strpos($line, '+OK') !== false || strpos($line, '-ERR') !== false) continue;
+        if (strpos($line, 'Content-') !== false || strpos($line, 'Reply-') !== false) continue;
+
+        // Format: name|system|uuid|type|contact|status|state|max_no_answer|wrap_up_time|reject_delay_time|busy_delay_time|...
+        $fields = explode('|', $line);
+        if (count($fields) < 7) continue;
+
+        $total++;
+        $status = trim($fields[5]); // Available, Logged Out, On Break
+        $state = trim($fields[6]);  // Waiting, Receiving, In a queue call
+
+        if ($status === 'Available' && $state === 'Waiting') {
+            $available++;
+        } elseif ($status === 'Available' && $state === 'In a queue call') {
+            $on_call++;
+        }
+    }
+
+    return array(
+        'available' => $available,
+        'on_call' => $on_call,
+        'total' => $total
+    );
+}
+
+/**
+ * Calculate current abandon rate for a broadcast
+ */
+function get_abandon_rate($database, $call_broadcast_uuid) {
+    $sql = "SELECT
+                COUNT(*) FILTER (WHERE lead_status = 'answered' OR abandoned = true) as total_connected,
+                COUNT(*) FILTER (WHERE abandoned = true) as total_abandoned
+            FROM v_call_broadcast_leads
+            WHERE call_broadcast_uuid = :uuid";
+    $row = $database->select($sql, array("uuid" => $call_broadcast_uuid), "row");
+
+    if (!$row || intval($row['total_connected']) == 0) return 0.0;
+
+    return (floatval($row['total_abandoned']) / floatval($row['total_connected'])) * 100.0;
+}
+
+/**
+ * Adjust dial ratio based on abandon rate
+ * If abandon rate > max, reduce ratio
+ * If abandon rate < max * 0.5, increase ratio (slowly)
+ */
+function adjust_dial_ratio($current_ratio, $abandon_rate, $max_abandon_rate, $base_ratio) {
+    if ($abandon_rate > $max_abandon_rate) {
+        // Too many abandons - reduce aggressively
+        $new_ratio = $current_ratio * 0.85;
+        // Don't go below 1.0 (at least 1 call per agent)
+        return max(1.0, round($new_ratio, 2));
+    } elseif ($abandon_rate < $max_abandon_rate * 0.5 && $current_ratio < $base_ratio) {
+        // Low abandon rate - slowly increase back towards base
+        $new_ratio = $current_ratio * 1.05;
+        return min($base_ratio, round($new_ratio, 2));
+    }
+    return $current_ratio;
 }

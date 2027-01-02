@@ -46,7 +46,7 @@ function do_action($body) {
 
         // If predictive mode, ensure dialer daemon is running
         if ($predictive) {
-            broadcast_ensure_dialer();
+            if (!routesphere_runs_campaigns($database, $db_domain_uuid)) broadcast_ensure_dialer();
         } else {
             $plan = broadcast_call_plan($database, $broadcast, $db_domain_uuid, $broadcast['domain_name']);
             if (isset($plan['error'])) {
@@ -82,6 +82,7 @@ function do_action($body) {
     } elseif (!$predictive) {
         $calls = broadcast_place_leads($database, $plan, 'pending');
     }
+    if ($new_status === 'paused' || $predictive) campaign_tell_routesphere($database, $call_broadcast_uuid, $db_domain_uuid);
 
     return array(
         "success" => true,

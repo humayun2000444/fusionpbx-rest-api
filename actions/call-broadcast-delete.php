@@ -1,5 +1,7 @@
 <?php
 
+require_once dirname(__DIR__) . '/lib/call_broadcast.php';
+
 $required_params = array("callBroadcastUuid");
 
 function do_action($body) {
@@ -53,6 +55,8 @@ function do_action($body) {
         "call_broadcast_uuid" => $call_broadcast_uuid,
         "domain_uuid" => $db_domain_uuid
     ));
+    campaign_take_back($database, $call_broadcast_uuid); // RouteSphere calls none of its numbers any more
+    campaign_tell_routesphere($database, $call_broadcast_uuid, $db_domain_uuid);
 
     return array(
         "success" => true,

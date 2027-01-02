@@ -12,11 +12,14 @@
  * Dhaka: the schedule cases need "a minute ago" to be today.
  */
 error_reporting(E_ALL);
+ini_set('error_log', '/dev/null'); // the API's own lines
 set_error_handler(function ($no, $text, $file, $line) { throw new ErrorException($text, 0, $no, $file, $line); });
 
 /** The switch: remembers what is waiting, and when its turn is. */
 class event_socket {
     static $up = true; static $sent = array(); static $waiting = array(); static $live = array(); static $then = null; static $cancelled = null; static $agents = '';
+    /** FreeSWITCH's own memory (mod_hash), and whether RouteSphere lives and has asked for the campaigns. */
+    static $hash = array(); static $lives = false; static $asks = false;
     static function create() { return new self; }
     function is_connected() { return self::$up; }
     static function command($cmd) {
@@ -24,12 +27,21 @@ class event_socket {
         if (preg_match('/^bgapi sched_api \+(\S+) (\S+) bgapi originate \{\^\^:(.*)\}loopback\/(\d+)\/(\S+) (.+)$/', $cmd, $m)) {
             self::$waiting[] = array("delay" => (float) $m[1], "group" => $m[2], "vars" => $m[3], "phone" => $m[4], "domain" => $m[5], "target" => $m[6]);
         }
+        if (preg_match('/^sendevent CUSTOM\nEvent-Subclass: routesphere::campaign\nCampaign: ([0-9a-f-]{36})$/', $cmd, $m)) self::$sent[count(self::$sent) - 1] = "wake $m[1]";
         if (self::$then) { $f = self::$then; self::$then = null; $f(); } // what somebody does while a list is being placed
         return '+OK';
     }
     static function api($cmd) {
         if (strpos($cmd, 'uuid_exists ') === 0) return in_array(substr($cmd, 12), self::$live, true) ? 'true' : 'false';
         if ($cmd === 'callcenter_config queue list agents 3000@shop.example.com') return self::$agents;
+        if ($cmd === 'eval ${expr(below(${strepoch()}-${hash(select/routesphere/alive)},15)*below(${strepoch()}-${hash(select/routesphere/campaigns)},150))}') return self::$lives && self::$asks ? '1' : '';
+        if ($cmd === 'expand hash insert/routesphere/campaigns/${strepoch()}') { self::$asks = true; return "+OK\n"; }
+        if (preg_match('/^hash (insert|delete_ifmatch)\/campaign\/([0-9a-f-]{36})\/(\w+)$/', $cmd, $m)) {
+            if ($m[1] === 'insert') { self::$hash[$m[2]] = $m[3]; return "+OK\n"; }
+            if (!isset(self::$hash[$m[2]])) return "-ERR Not found\n";
+            unset(self::$hash[$m[2]]); return "+OK\n";
+        }
+        if (strpos($cmd, 'sched_del ') !== 0) throw new Exception("unknown command: $cmd");
         if (strpos($cmd, 'sched_del ') === 0) {
             $group = substr($cmd, 10);
             self::$waiting = array_values(array_filter(self::$waiting, function ($w) use ($group) { return $w['group'] !== $group; }));
@@ -37,7 +49,9 @@ class event_socket {
         }
         return '+OK';
     }
-    static function reset() { self::$sent = self::$waiting = self::$live = array(); self::$up = true; }
+    static function reset() { self::$sent = self::$waiting = self::$live = self::$hash = array(); self::$up = true; }
+    /** What was said to RouteSphere since the last look. */
+    static function woken() { $w = array_values(array_filter(self::$sent, function ($c) { return strpos($c, 'wake ') === 0; })); self::$sent = array(); return $w; }
     static function phones() { return array_column(self::$waiting, 'phone'); }
 }
 /** FusionPBX's class, as far as the campaigns use it: false on an error, which here also fails the run. */
@@ -62,15 +76,16 @@ $root = dirname(__DIR__);
 require_once "$root/lib/input_validation.php";
 require_once "$root/lib/call_broadcast.php";
 // Every action is a do_action(): each gets a name of its own here
-foreach (array('start', 'stop', 'pause', 'retry', 'report', 'lead-status', 'list', 'clone', 'details') as $a) {
+foreach (array('start', 'stop', 'pause', 'retry', 'report', 'lead-status', 'list', 'clone', 'details', 'delete') as $a) {
     eval('?>' . str_replace('function do_action(', 'function act_' . strtr($a, '-', '_') . '(', file_get_contents("$root/actions/call-broadcast-$a.php")));
 }
+eval('?>' . str_replace('function do_action(', 'function act_campaign_calls(', file_get_contents("$root/actions/campaign-calls.php")));
 $dialer = file_get_contents("$root/actions/call-broadcast-dialer.php");
-foreach (array('sync_cdr_for_predictive', 'get_available_agents', 'originate_call') as $f) { preg_match('/^function ' . $f . '\(.*?^\}/ms', $dialer, $m); eval($m[0]); }
+foreach (array('sync_cdr_for_predictive', 'originate_call') as $f) { preg_match('/^function ' . $f . '\(.*?^\}/ms', $dialer, $m); eval($m[0]); }
 function dialer_log($m) {}
 
 database::$pdo = new PDO(isset($argv[1]) ? $argv[1] : 'pgsql:dbname=fusionpbx', null, null, array(PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION));
-foreach (array('v_call_broadcasts', 'v_call_broadcast_leads', 'v_xml_cdr', 'v_domains', 'v_default_settings', 'v_call_block') as $table) {
+foreach (array('v_call_broadcasts', 'v_call_broadcast_leads', 'v_xml_cdr', 'v_domains', 'v_default_settings', 'v_call_block', 'v_dialplans') as $table) {
     database::$pdo->exec("CREATE TEMP TABLE $table (LIKE public.$table INCLUDING DEFAULTS)");
 }
 database::$pdo->exec("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY");
@@ -87,10 +102,15 @@ function is($what, $got, $want) {
     if ($got === $want) return;
     $bad++; echo "FAIL  $what: got " . json_encode($got) . ", expected " . json_encode($want) . "\n";
 }
-/** A campaign with these numbers; $set overrides columns. */
+/** A campaign with these numbers, alone; $set overrides columns. */
 function campaign($numbers, $set = array()) {
-    global $D; event_socket::reset();
+    event_socket::reset();
     q("DELETE FROM v_xml_cdr"); q("DELETE FROM v_call_broadcast_leads"); q("DELETE FROM v_call_broadcasts");
+    return another($numbers, $set);
+}
+/** One more. */
+function another($numbers, $set = array()) {
+    global $D;
     $row = $set + array("call_broadcast_uuid" => uuid(), "domain_uuid" => $D, "broadcast_name" => "Test", "broadcast_phone_numbers" => implode("\n", $numbers),
         "broadcast_destination_type" => "ivr", "broadcast_destination_data" => "7801", "broadcast_concurrent_limit" => 2, "broadcast_timeout" => 30, "broadcast_start_time" => 3,
         "broadcast_caller_id_number" => "09600000001", "broadcast_avmd" => "false", "broadcast_status" => "idle", "broadcast_pacing_mode" => "power",
@@ -297,6 +317,151 @@ act_start(body($u)); is("$zone: a number that is being called for this run alrea
 $u = campaign(array($a), array("broadcast_schedule_enabled" => "true", "broadcast_schedule_type" => "daily", "broadcast_schedule_end_date" => "2099-12-31", "broadcast_schedule_time" => "10:00:00"));
 $r = act_clone(body($u)); $r2 = act_details((object) array("callBroadcastUuid" => $r['callBroadcastUuid'], "domain_uuid" => $D, "domainUuid" => $D))['broadcast'];
 is("$zone: a copy keeps the last day, and does not start by itself", array($r['success'], $r2['broadcast_schedule_type'], $r2['broadcast_schedule_end_date'], $r2['broadcast_schedule_time'], $r2['broadcast_schedule_enabled']), array(true, 'daily', '2099-12-31', '10:00:00', false));
+
+// ==== RouteSphere runs the campaigns of the domain: lib/campaign_calls.php
+/** The domain's row with these words; on or off. */
+$may = function ($words, $on = 'true', $domain = null) use ($D) {
+    q("DELETE FROM v_dialplans");
+    q("INSERT INTO v_dialplans (dialplan_uuid, app_uuid, domain_uuid, dialplan_name, dialplan_enabled, dialplan_xml) VALUES (:u, '5f0c1a7e-93d4-4b1c-8a52-6e2d7c40b911', :d, 'RouteSphere-first', :e, :x)",
+        array("u" => uuid(), "d" => $domain ?: $D, "e" => $on, "x" => '<action application="event" data="Event-Name=CUSTOM,Event-Subclass=routesphere::call' . ($words ? ",RouteSphere-Does=$words" : '') . '"/>'));
+};
+$ask = function ($question = array()) { $r = act_campaign_calls(json_decode(json_encode($question + array("action" => "campaign-calls")))); return isset($r['campaigns']) ? $r['campaigns'] : $r; };
+$give = function ($u, $many, $more = array()) use ($ask) { $r = $ask(array("canPlace" => array($u => $many)) + $more); return $r[0]['calls']; };
+/** RouteSphere places a call: it takes the ticket. */
+$place = function ($call) { return campaign_take_ticket($call['callUuid']); };
+$ended = function ($call, $cause, $talk = 0, $abandoned = false) { return array("lead" => $call['lead'], "attempt" => $call['attempt'], "callUuid" => $call['callUuid'], "hangupCause" => $cause, "billsec" => $talk, "duration" => $talk + 5, "abandoned" => $abandoned); };
+/** The record of a call of RouteSphere: it has the id of the call. */
+$its_record = function ($call, $talk, $cause = 'NORMAL_CLEARING') use ($D) {
+    q("INSERT INTO v_xml_cdr (xml_cdr_uuid, domain_uuid, direction, caller_id_number, destination_number, start_stamp, billsec, duration, hangup_cause) VALUES (:u, :d, 'outbound', :n, '7801', NOW(), :b, :t, :h)",
+        array("u" => $call['callUuid'], "d" => $D, "n" => $call['number'], "b" => $talk, "t" => $talk + 5, "h" => $cause));
+};
+$numbers = function ($calls) { return array_column($calls, 'number'); };
+
+// ---- who runs it: the word in the domain's row, the sign of life, and RouteSphere has to reach the API
+$way = function ($words, $on = 'true', $lives = true, $asks = true, $domain = null) use ($may, $a, $b) {
+    $may($words, $on, $domain); event_socket::$lives = $lives; event_socket::$asks = $asks;
+    $u = campaign(array($a, $b)); $r = act_start(body($u)); $sent = event_socket::$sent;
+    return array($r['scheduledCalls'], count(event_socket::$waiting), $sent === array("wake $u") ? 'RouteSphere' : (preg_grep('/^wake/', $sent) ? 'both' : 'the switch'));
+};
+$old = array(2, 2, 'the switch');
+is("$zone: with the word and a sign of life RouteSphere gets it, and nothing is placed", $way('first outside broadcast queue'), array(2, 0, 'RouteSphere'));
+is("$zone: the only word", $way('broadcast'), array(2, 0, 'RouteSphere'));
+is("$zone: without the word as before", $way('first outside queue'), $old);
+is("$zone: a row without words", $way(''), $old);
+is("$zone: a word that only contains it", $way('broadcasts nobroadcast'), $old);
+is("$zone: the row is off", $way('broadcast', 'false'), $old);
+is("$zone: another domain's row", $way('broadcast', 'true', true, true, uuid()), $old);
+is("$zone: RouteSphere is not there", $way('broadcast', 'true', false), $old);
+is("$zone: it is there and does not reach this API", $way('broadcast', 'true', true, false), $old);
+$may('first broadcast'); event_socket::$lives = event_socket::$asks = true;
+
+// ---- what it is told, and the numbers it gets
+$u = campaign(array($a, $b, $c, $a, $e, '12'), array("broadcast_caller_id_number" => "09600000001, 09600000002", "broadcast_caller_id_name" => "Shop", "broadcast_accountcode" => "shop", "broadcast_avmd" => "true", "broadcast_toll_allow" => "local"));
+$block = function ($n) use ($D) { q("DELETE FROM v_call_block"); if ($n) q("INSERT INTO v_call_block (call_block_uuid, domain_uuid, call_block_direction, call_block_number, call_block_enabled) VALUES (:u, :d, 'outbound', :n, 'true')", array("u" => uuid(), "d" => $D, "n" => $n)); };
+$block($c); $r = act_start(body($u)); $block(null);
+is("$zone: Start counts the numbers that will be called", array($r['success'], $r['scheduledCalls'], leads()), array(true, 3, array($a => 'pending/0', $b => 'pending/0', $c => 'skipped/0/DO_NOT_DISTURB', $e => 'pending/0', '12' => 'failed/0/INVALID_NUMBER_FORMAT')));
+$r = $ask(); $x = $r[0]; $since = array($x['sinceStart'], $x['sinceLastCall']); unset($x['sinceStart']);
+is("$zone: what all calls have in common", array(count($r), $x), array(1, array("callBroadcastUuid" => $u, "domainUuid" => $D, "domainName" => "shop.example.com", "callerIdName" => "Shop",
+    "callerIdNumbers" => array("09600000001", "09600000002"), "accountCode" => "shop", "tollAllow" => "local", "avmd" => true, "destination" => "7801", "recording" => "", "predictive" => false,
+    "concurrent" => 2, "spacing" => 30.0, "startDelay" => 3.0, "sinceLastCall" => null, "waiting" => 3, "calls" => array())));
+is("$zone: and how long it runs", $since[0] >= 0 && $since[0] < 2, true);
+$first = $give($u, 2); $row = q("SELECT * FROM v_call_broadcast_leads WHERE phone_number = :p", array("p" => $a), 'row');
+is("$zone: it gets the numbers in the order of the list", array($numbers($first), $first[0]['attempt'], $first[0]['lead']), array(array($a, $b), 1, $row['call_broadcast_lead_uuid']));
+is("$zone: they are being called, and the call's id is that of its record", array(leads()[$a], $row['call_uuid'], $row['xml_cdr_uuid']), array('calling/1', $first[0]['callUuid'], $first[0]['callUuid']));
+is("$zone: with a ticket each", array_keys(event_socket::$hash), array_column($first, 'callUuid'));
+$x = $ask(); is("$zone: the next group", array($x[0]['waiting'], $x[0]['sinceLastCall'] < 2, $numbers($give($u, 2)), $numbers($give($u, 2))), array(1, true, array($e), array()));
+is("$zone: the switch's clock has nothing", event_socket::$waiting, array());
+$s = act_lead_status(body($u))['summary']; is("$zone: the page sees them", array($s['pending'], $s['calling']), array(0, 3));
+is("$zone: a second click on Start changes nothing", array(act_start(body($u))['scheduledCalls'], leads()[$a], leads()[$e]), array(0, 'calling/1', 'calling/1'));
+event_socket::$up = false; $r = $ask(array("canPlace" => array($u => 2))); is("$zone: no switch, no numbers", $r['code'], 503); event_socket::$up = true;
+$u = campaign(array($a), array("broadcast_caller_id_name" => "x")); act_start(body($u)); q("UPDATE v_call_broadcasts SET broadcast_caller_id_name = :n", array("n" => "x':execute_on_answer='system"));
+is("$zone: a value that could inject is not given away", array($ask(array("canPlace" => array($u => 1))), leads()), array(array(), array($a => 'pending/0')));
+$u = campaign(array($a), array("broadcast_destination_type" => "playback", "broadcast_destination_data" => "eid offer.wav", "broadcast_pacing_mode" => "predictive")); act_start(body($u)); $x = $ask()[0];
+is("$zone: a recording, which needs no agents", array($x['recording'], $x['predictive']), array(settings::$dir . '/shop.example.com/eid offer.wav', false));
+
+// ---- results, retries, the end
+$u = campaign(array($a, $b, $c, $e, $f)); act_start(body($u)); $calls = $give($u, 4); array_map($place, $calls); pass(100);
+$results = array($ended($calls[0], 'NORMAL_CLEARING', 42), $ended($calls[1], 'NO_ANSWER'), $ended($calls[2], 'USER_BUSY'), $ended($calls[3], 'UNALLOCATED_NUMBER'));
+$ask(array("results" => $results)); $want = array($a => 'answered/1/42s/NORMAL_CLEARING', $b => 'retry_pending/1/NO_ANSWER', $c => 'retry_pending/1/USER_BUSY', $e => 'failed/1/UNALLOCATED_NUMBER', $f => 'pending/0');
+is("$zone: results as the clock files them", leads(), $want);
+$ask(array("results" => $results)); is("$zone: told again: no change", leads(), $want);
+pass(299); is("$zone: a retry not before its time", $ask()[0]['waiting'], 1);
+pass(2); is("$zone: retries first, then the list", array($ask()[0]['waiting'], $numbers($again = $give($u, 3))), array(3, array($b, $c, $f)));
+is("$zone: the second attempt", array($again[0]['attempt'], leads()[$b]), array(2, 'calling/2/NO_ANSWER'));
+$ask(array("results" => array($ended($calls[1], 'NORMAL_CLEARING', 99)))); is("$zone: the first attempt's result does not settle the second", leads()[$b], 'calling/2/NO_ANSWER');
+$x = $ended($calls[1], 'NORMAL_CLEARING', 99); $x['attempt'] = 2; $ask(array("results" => array($x))); is("$zone: nor does another call's", leads()[$b], 'calling/2/NO_ANSWER');
+array_map($place, $again); pass(30); minute(); is("$zone: the clock leaves the calls of RouteSphere alone", array(leads()[$b], event_socket::$waiting), array('calling/2/NO_ANSWER', array()));
+$x = $ask(array("results" => array($ended($again[0], 'NORMAL_CLEARING', 7), $ended($again[1], 'USER_BUSY'), $ended($again[2], 'weird; cause', 3))));
+is("$zone: nothing is open any more: finished, and out of the answer", array($x, status(), leads()[$b], leads()[$c], leads()[$f]), array(array(), 'completed', 'answered/2/7s/NORMAL_CLEARING', 'busy/2/USER_BUSY', 'answered/1/3s/NORMAL_UNSPECIFIED'));
+
+// ---- numbers that it gives back
+$u = campaign(array($a, $b)); act_start(body($u)); $calls = $give($u, 2); pass(40); $ask(array("giveBack" => array($calls[0]), "results" => array($ended($calls[1], 'NO_ANSWER'))));
+is("$zone: given back: no attempt, and no ticket is left", array(leads(), array_key_exists($calls[0]['callUuid'], event_socket::$hash)), array(array($a => 'pending/0', $b => 'retry_pending/1/NO_ANSWER'), false));
+pass(301); $calls = $give($u, 2); $ask(array("giveBack" => $calls)); is("$zone: a retry given back waits for its second attempt", array(leads(), $numbers($give($u, 2))), array(array($a => 'pending/0', $b => 'retry_pending/1/NO_ANSWER'), array($b, $a)));
+
+// ---- Pause, Resume, Stop, Retry, Delete
+$u = campaign(array($a, $b, $c)); act_start(body($u)); $calls = $give($u, 2); $place($calls[0]); event_socket::woken(); act_pause(body($u));
+is("$zone: Pause: what is not placed yet will not be", array(event_socket::woken(), $place($calls[1]), leads(), $ask(array("canPlace" => array($u => 2)))), array(array("wake $u"), false, array($a => 'calling/1', $b => 'pending/0', $c => 'pending/0'), array()));
+$ask(array("results" => array($ended($calls[0], 'NO_ANSWER')))); is("$zone: a call that went on gets its result", leads()[$a], 'retry_pending/1/NO_ANSWER');
+$r = act_pause(body($u)); is("$zone: Resume", array($r['status'], $r['scheduledCalls'], event_socket::woken(), event_socket::$waiting, $numbers($give($u, 5))), array('running', 2, array("wake $u"), array(), array($b, $c)));
+$u = campaign(array($a, $b, $c, $e)); act_start(body($u)); $calls = $give($u, 3); $place($calls[0]); $place($calls[2]); event_socket::woken(); act_stop(body($u));
+is("$zone: Stop", array(event_socket::woken(), $place($calls[1]), leads()), array(array("wake $u"), false, array($a => 'calling/1', $b => 'skipped/0/STOPPED', $c => 'calling/1', $e => 'skipped/0/STOPPED')));
+$ask(array("results" => array($ended($calls[0], 'NO_ANSWER')), "giveBack" => array($calls[2]))); is("$zone: after Stop there is no retry, and what is given back is not called", array(leads()[$a], leads()[$c]), array('no_answer/1/NO_ANSWER', 'skipped/0/STOPPED'));
+$r = act_retry(body($u)); is("$zone: Retry by hand", array($r['retried'], event_socket::woken(), status(), $numbers($give($u, 5)), leads()[$a]), array(1, array("wake $u"), 'running', array($a), 'calling/2/NO_ANSWER'));
+$u = campaign(array($a)); act_start(body($u)); $calls = $give($u, 1); event_socket::woken(); act_delete(body($u)); is("$zone: Delete", array(event_socket::woken(), $place($calls[0]), $ask()), array(array("wake $u"), false, array()));
+$ask(array("results" => array($ended($calls[0], 'NO_ANSWER')), "giveBack" => $calls));
+$u = campaign(array($a), array("broadcast_status" => "stopped")); $may('outside'); act_stop(body($u)); is("$zone: without the word nobody is told", event_socket::woken(), array()); $may('first broadcast');
+
+// ---- what RouteSphere could not report: it was killed
+$u = campaign(array($a, $b, $c)); act_start(body($u)); $calls = $give($u, 3); $place($calls[0]); $place($calls[1]); pass(50); minute();
+is("$zone: a minute is not long", leads(), array($a => 'calling/1', $b => 'calling/1', $c => 'calling/1'));
+pass(15); minute(); is("$zone: a number it had and did not call comes back, one that it called does not", leads(), array($a => 'calling/1', $b => 'calling/1', $c => 'pending/0'));
+is("$zone: nobody calls it with the old ticket", $place($calls[2]), false);
+$its_record($calls[0], 33); record($b, 30, 500); minute(); is("$zone: the record with the call's id settles it, one with its number does not", array(leads()[$a], leads()[$b]), array('answered/1/33s/NORMAL_CLEARING', 'calling/1'));
+pass(300); event_socket::$live = array($calls[1]['callUuid']); minute(); minute(); is("$zone: a long conversation has no record yet", leads()[$b], 'calling/1');
+event_socket::$live = array(); minute(); is("$zone: it is over, and no record comes: the number decides, as without RouteSphere", leads()[$b], 'answered/1/500s/NORMAL_CLEARING');
+$u = campaign(array($a)); act_start(body($u)); $v = another(array($a)); act_start(body($v)); $r = $ask(array("canPlace" => array($u => 1, $v => 1)));
+foreach ($r as $x) { $calls[$x['callBroadcastUuid']] = $x['calls'][0]; $place($x['calls'][0]); }
+$its_record($calls[$u], 0, 'NO_ANSWER'); $its_record($calls[$v], 60); minute();
+$of = function ($u) { return q("SELECT lead_status FROM v_call_broadcast_leads WHERE call_broadcast_uuid = :u", array("u" => $u), 'row')['lead_status']; };
+is("$zone: two campaigns with one number: each gets its own result", array($of($u), $of($v)), array('retry_pending', 'answered'));
+
+// ---- RouteSphere is not there any more
+$u = campaign(array($a, $b, $c, $e, $f)); act_start(body($u)); $calls = $give($u, 2); array_map($place, $calls); $ask(array("results" => array($ended($calls[0], 'NO_ANSWER'), $ended($calls[1], 'NORMAL_CLEARING', 5))));
+event_socket::$lives = false; pass(100); minute(); is("$zone: away for a moment", array(event_socket::$waiting, leads()[$c]), array(array(), 'pending/0'));
+pass(60); minute(); is("$zone: away for longer: the clock places what waits, as without it", array(event_socket::phones(), array_column(event_socket::$waiting, 'delay'), leads()[$c]), array(array($c, $e, $f), array(3.0, 3.0, 33.0), 'calling/1'));
+minute(); is("$zone: once", count(event_socket::$waiting), 3);
+event_socket::$waiting = array(); pass(141); minute(); is("$zone: and the retries", array(event_socket::phones(), leads()[$a]), array(array($a), 'calling/2/NO_ANSWER'));
+$row = q("SELECT call_uuid FROM v_call_broadcast_leads WHERE phone_number = :p", array("p" => $a), 'row'); is("$zone: a call of the clock has no id that is known", $row['call_uuid'], null);
+record($a, 0, 8); pass(5); minute(); is("$zone: and is found by its number", leads()[$a], 'answered/2/8s/NORMAL_CLEARING');
+event_socket::$lives = true;
+$u = campaign(array($a, $b)); act_start(body($u)); array_map($place, $give($u, 1)); $may('first outside'); pass(160); minute();
+is("$zone: the word is taken away while it runs: the clock goes on", event_socket::phones(), array($b)); $may('first broadcast');
+$may('outside'); $u = campaign(array($a, $b)); act_start(body($u)); q("UPDATE v_call_broadcast_leads SET lead_status = 'pending', attempts = 0, last_attempt_at = NULL"); event_socket::$waiting = array(); pass(1000); minute();
+is("$zone: a campaign that RouteSphere never had is left as it is", array(event_socket::$waiting, leads()[$a]), array(array(), 'pending/0')); $may('first broadcast');
+
+// ---- a long list takes hours, and that is right; an outage of hours ends it
+$u = campaign(array($a, $b, $c, $e, $f)); act_start(body($u)); $calls = $give($u, 1); $place($calls[0]); pass(9000); $ask(array("results" => array($ended($calls[0], 'NO_ANSWER')))); minute();
+is("$zone: after hours the rest of the list still waits", array(leads()[$b], status()), array('pending/0', 'running'));
+$calls = $give($u, 2); array_map($place, $calls); event_socket::$lives = false; minute(); is("$zone: also in the minute in which RouteSphere starts again", array(leads()[$e], event_socket::$waiting, status()), array('pending/0', array(), 'running')); event_socket::$lives = true;
+pass(7100); $ask(array("giveBack" => array($calls[1]))); pass(200); is("$zone: a line that was full for two hours ends nothing", array(count($ask()), leads()[$c]), array(1, 'pending/0'));
+pass(7100); $r = $ask(array("canPlace" => array($u => 2))); is("$zone: nobody was called for two hours: nobody expects a call any more", array($r, leads(), status()),
+    array(array(), array($a => 'no_answer/1/NO_ANSWER', $b => 'failed/1/NO_CALL_RECORD', $c => 'failed/0/NO_CALL_RECORD', $e => 'failed/0/NO_CALL_RECORD', $f => 'failed/0/NO_CALL_RECORD'), 'completed'));
+
+// ---- predictive: the free agents, and the ratio that moves with those who found none
+event_socket::$agents = "name|instance_id|uuid|type|contact|status|state|max_no_answer\nann|single_box||callback|user/1|Available|Waiting|3\nbob|single_box||callback|user/2|Available|In a queue call|3\n+OK\n";
+$pred = array("broadcast_pacing_mode" => "predictive", "broadcast_destination_type" => "queue", "broadcast_destination_data" => "3000", "broadcast_dial_ratio" => 2, "broadcast_max_abandon_rate" => 10, "broadcast_retry_enabled" => "false");
+$u = campaign(array($a, $b, $c, $e), $pred); $r = act_start(body($u)); is("$zone: predictive: RouteSphere is told, the dialer is not started", array($r['pacingMode'], event_socket::woken()), array('predictive', array("wake $u")));
+$x = $ask(); $y = $ask(array("agents" => array($u))); is("$zone: predictive: agents are counted when it asks for them", array($x[0]['predictive'], isset($x[0]['freeAgents']), $y[0]['freeAgents'], $y[0]['dialRatio']), array(true, false, 1, 2.0));
+$calls = $give($u, 2); array_map($place, $calls); $ask(array("results" => array($ended($calls[0], 'NORMAL_CLEARING', 9), $ended($calls[1], 'NORMAL_CLEARING', 4, true))));
+is("$zone: predictive: answered, and no agent took the call", array(q("SELECT phone_number FROM v_call_broadcast_leads WHERE abandoned"), act_list(body($u))['broadcasts'][0]['broadcast_total_abandoned'], act_report(body($u))['report']['callStats']['abandonRate']), array(array(array("phone_number" => $b)), 1, 50.0));
+$r = array(); foreach (array(1, 2, 3, 4, 5) as $i) $r[] = $ask(array("agents" => array($u)))[0]['dialRatio']; is("$zone: predictive: too many of them: fewer calls for each agent", $r, array(1.7, 1.45, 1.23, 1.05, 1.0));
+q("UPDATE v_call_broadcast_leads SET abandoned = false"); $r = array(); foreach (array(1, 2) as $i) $r[] = $ask(array("agents" => array($u)))[0]['dialRatio']; is("$zone: predictive: and slowly more again", $r, array(1.05, 1.1));
+pass(20000); minute(); is("$zone: predictive: it waits for its agents, however long", array(leads()[$c], status()), array('pending/0', 'running'));
+$calls = $give($u, 2); event_socket::$agents = ''; pass(130); $x = $ask(array("results" => array($ended($calls[0], 'NO_ANSWER'), $ended($calls[1], 'NO_ANSWER')), "agents" => array($u))); is("$zone: predictive: finished, also without a free agent", array($x, status()), array(array(), 'completed'));
+event_socket::$lives = false; $u = campaign(array($a), $pred); act_start(body($u)); is("$zone: predictive: without RouteSphere it is the dialer's", event_socket::$sent, array('dialer')); event_socket::$lives = true;
+$u = campaign(array($a), $pred); act_start(body($u)); $calls = $give($u, 1); $place($calls[0]); event_socket::$lives = false; $its_record($calls[0], 12); minute(); is("$zone: predictive: the clock settles what RouteSphere has called, before the dialer goes on", leads()[$a], 'answered/1/12s/NORMAL_CLEARING');
+q("DELETE FROM v_dialplans"); event_socket::$lives = event_socket::$asks = false;
 
 // ---- again by hand
 $u = campaign(array($a, $b, $c, $e), array("broadcast_retry_enabled" => "false", "broadcast_concurrent_limit" => 3)); act_start(body($u)); pass(20);

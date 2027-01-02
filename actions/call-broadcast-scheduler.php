@@ -43,15 +43,15 @@ if ($started === 0) {
 broadcast_follow_up($database, 'log_scheduler');
 
 // ==================== PREDICTIVE DIALER DAEMON CHECK ====================
-// If any predictive broadcasts are running, ensure the dialer daemon is alive
-$predictive_sql = "SELECT COUNT(*) as cnt FROM v_call_broadcasts
+// If any predictive broadcasts are running that RouteSphere does not run, ensure the dialer daemon is alive
+$predictive_sql = "SELECT DISTINCT domain_uuid FROM v_call_broadcasts
                    WHERE broadcast_status = 'running' AND broadcast_pacing_mode = 'predictive'";
-$predictive_count = $database->select($predictive_sql, array(), "row");
-
-if ($predictive_count && intval($predictive_count['cnt']) > 0) {
+foreach ($database->select($predictive_sql, array(), "all") ?: array() as $predictive) {
+    if (routesphere_runs_campaigns($database, $predictive['domain_uuid'])) continue;
     if (broadcast_ensure_dialer()) {
         log_scheduler("Predictive broadcasts running but dialer daemon not found. Started it.");
     }
+    break;
 }
 
 log_scheduler("Scheduler completed");

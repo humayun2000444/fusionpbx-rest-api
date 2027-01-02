@@ -13,7 +13,8 @@
  * The features: outside (a phone calls an outside number), extension (somebody calls an extension: its forwards, follow me, the
  * ringing, and what comes after it), incoming (a call comes to one of the domain's incoming numbers), time (a time condition),
  * ivr (an IVR menu; the number that a key leads to is the next step of the call, and it asks again), group (a ring group), codes (the codes
- * like *98 for the voicemail, without those that ask for a PIN), queue (a call center's queue), conference (a conference room without a PIN).
+ * like *98 for the voicemail, without those that ask for a PIN), queue (a call center's queue), conference (a conference room without a PIN),
+ * broadcast (the domain's campaigns: not a step of a call, the API looks the word up when it would place a campaign's calls, lib/routesphere.php).
  *
  * "first" is no feature. It says where the row stands: before all others (order 5). It asks while FreeSWITCH goes through the rows, and FreeSWITCH looks at the
  * others only when RouteSphere leaves the step to FusionPBX. That saves most of the time that a step takes. Without it the row comes after user_exists (order 11),
@@ -74,7 +75,7 @@ const RSF_WAIT = "~local api, leg = freeswitch.API(), session; local ends = api:
     . "repeat leg:ready(); freeswitch.msleep(1) until leg:getVariable('rs_then') or leg:getState() ~= 'CS_ROUTING' or api:getTime() - ends > 0; "
     . "leg:setVariable('rs_ask', ''); freeswitch.msleep(1); if leg:getState() == 'CS_ROUTING' and not leg:getVariable('rs_then') then leg:setVariable('rs_silent', '1') end";
 /** What RouteSphere can do itself. The row's question carries the ones that it may do in this domain. */
-const RSF_FEATURES = array('outside', 'extension', 'incoming', 'time', 'ivr', 'group', 'codes', 'queue', 'conference');
+const RSF_FEATURES = array('outside', 'extension', 'incoming', 'time', 'ivr', 'group', 'codes', 'queue', 'conference', 'broadcast');
 
 /**
  * What each row of the domain says: one list of words for each, in their order.

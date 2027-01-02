@@ -54,6 +54,7 @@ function do_action($body) {
     $result = broadcast_cancel_calls($call_broadcast_uuid);
     broadcast_drop_waiting($database, $call_broadcast_uuid);
     broadcast_cancel_calls($call_broadcast_uuid); // one that was being placed at that very moment
+    campaign_tell_routesphere($database, $call_broadcast_uuid, $db_domain_uuid);
 
     return array(
         "success" => true,

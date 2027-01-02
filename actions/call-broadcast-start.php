@@ -177,7 +177,11 @@ function do_action($body) {
             );
         }
 
-        broadcast_ensure_dialer();
+        if (routesphere_runs_campaigns($database, $db_domain_uuid)) {
+            routesphere_wake($call_broadcast_uuid);
+        } else {
+            broadcast_ensure_dialer();
+        }
 
         return array(
             "success" => true,

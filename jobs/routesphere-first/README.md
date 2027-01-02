@@ -59,7 +59,7 @@ numbers".
 
 ## Before all other rows: the word `first`
 
-    php dialplan.php does <domain> first outside extension incoming time ivr group codes queue conference
+    php dialplan.php does <domain> first outside extension incoming time ivr group codes queue conference broadcast
 
 FreeSWITCH spends most of the time of a step on going through the rows. It asks for a setting of the dialled phone about 20 times there, and each time it runs a script and
 reads a file. RouteSphere has all these settings in its memory. So with this word the domain gets a second row, at order 5, before all others, and that one asks while FreeSWITCH
@@ -131,7 +131,7 @@ Run it as root on the FusionPBX server, from any folder:
     php dialplan.php plan  <domain>     # what "on" would write; changes nothing
     php dialplan.php on    <domain>     # make the row if needed, and switch it on
     php dialplan.php off   <domain>     # FusionPBX runs the domain's calls alone again
-    php dialplan.php does  <domain> first outside extension incoming time ivr group codes queue conference   # what RouteSphere may do itself; without a feature: nothing
+    php dialplan.php does  <domain> first outside extension incoming time ivr group codes queue conference broadcast   # what RouteSphere may do itself; without a feature: nothing
     php dialplan.php remove <domain>    # take the row out
 
 For the incoming numbers, write `public` in the place of the domain (`on`, `off`, `plan`, `remove`).
@@ -204,6 +204,13 @@ another version of this job wrote, is never written over: `show` says "DIFFERS",
 - **`conference`:** the call comes to a conference room. RouteSphere gives the leg the steps that the room's row has, and FreeSWITCH's own engine
   (`mod_conference`) brings the callers together as before: the music for the first one, the sounds when somebody comes or goes, the profile
   and the flags of the room. A room with a PIN stays with FusionPBX, because the PIN does not leave FusionPBX's database.
+
+- **`broadcast`:** the domain's campaigns (voice broadcast). This is no step of a call, so no call asks for it: the API looks the word up when it
+  would hand a campaign's numbers to FreeSWITCH's clock (`lib/routesphere.php`, `lib/campaign_calls.php`). With the word RouteSphere paces the campaign and
+  places the calls, one channel for each where FusionPBX's way needs up to five. The pages, the actions and the tables stay as they are, and
+  the API stays the only one that writes the tables. RouteSphere also has to reach the API (`actions/campaign-calls.php`), which takes a key for it. It asks at least
+  once a minute and the API keeps the time of that in `hash routesphere/campaigns`. When it has not asked for 150 seconds, or gives no sign of life for 15, the next campaign
+  runs without it, and the numbers that it left waiting are called without it too, a few minutes later. Calls that are up go on in any case.
 
 ## When RouteSphere does it
 

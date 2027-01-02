@@ -65,48 +65,6 @@ function dialer_log($message) {
 }
 
 /**
- * Get available (idle) agent count for a queue
- * Queries FreeSWITCH call center module via ESL
- */
-function get_available_agents($queue_name, $domain_name) {
-    // Build full queue name: queue_name@domain_name
-    $full_queue_name = $queue_name . '@' . $domain_name;
-
-    $response = (string) event_socket::api("callcenter_config queue list agents $full_queue_name");
-
-    $available = 0;
-    $total = 0;
-    $on_call = 0;
-
-    $lines = explode("\n", $response);
-    foreach ($lines as $line) {
-        $line = trim($line);
-        if (empty($line) || strpos($line, '+OK') !== false || strpos($line, '-ERR') !== false) continue;
-        if (strpos($line, 'Content-') !== false || strpos($line, 'Reply-') !== false) continue;
-
-        // Format: name|system|uuid|type|contact|status|state|max_no_answer|wrap_up_time|reject_delay_time|busy_delay_time|...
-        $fields = explode('|', $line);
-        if (count($fields) < 7) continue;
-
-        $total++;
-        $status = trim($fields[5]); // Available, Logged Out, On Break
-        $state = trim($fields[6]);  // Waiting, Receiving, In a queue call
-
-        if ($status === 'Available' && $state === 'Waiting') {
-            $available++;
-        } elseif ($status === 'Available' && $state === 'In a queue call') {
-            $on_call++;
-        }
-    }
-
-    return array(
-        'available' => $available,
-        'on_call' => $on_call,
-        'total' => $total
-    );
-}
-
-/**
  * Get count of active (in-progress) calls for a broadcast
  */
 function get_active_calls($database, $call_broadcast_uuid) {
@@ -129,22 +87,6 @@ function get_pending_leads($database, $call_broadcast_uuid, $limit) {
         "uuid" => $call_broadcast_uuid,
         "limit" => $limit
     ), "all") ?: array();
-}
-
-/**
- * Calculate current abandon rate for a broadcast
- */
-function get_abandon_rate($database, $call_broadcast_uuid) {
-    $sql = "SELECT
-                COUNT(*) FILTER (WHERE lead_status = 'answered' OR abandoned = true) as total_connected,
-                COUNT(*) FILTER (WHERE abandoned = true) as total_abandoned
-            FROM v_call_broadcast_leads
-            WHERE call_broadcast_uuid = :uuid";
-    $row = $database->select($sql, array("uuid" => $call_broadcast_uuid), "row");
-
-    if (!$row || intval($row['total_connected']) == 0) return 0.0;
-
-    return (floatval($row['total_abandoned']) / floatval($row['total_connected'])) * 100.0;
 }
 
 /**
@@ -246,25 +188,6 @@ function originate_call($lead, $broadcast, $domain_name, $database) {
     dialer_log("[originate] $phone (call_uuid=$call_uuid) → " . substr($result_line, 0, 200));
 }
 
-/**
- * Adjust dial ratio based on abandon rate
- * If abandon rate > max, reduce ratio
- * If abandon rate < max * 0.5, increase ratio (slowly)
- */
-function adjust_dial_ratio($current_ratio, $abandon_rate, $max_abandon_rate, $base_ratio) {
-    if ($abandon_rate > $max_abandon_rate) {
-        // Too many abandons - reduce aggressively
-        $new_ratio = $current_ratio * 0.85;
-        // Don't go below 1.0 (at least 1 call per agent)
-        return max(1.0, round($new_ratio, 2));
-    } elseif ($abandon_rate < $max_abandon_rate * 0.5 && $current_ratio < $base_ratio) {
-        // Low abandon rate - slowly increase back towards base
-        $new_ratio = $current_ratio * 1.05;
-        return min($base_ratio, round($new_ratio, 2));
-    }
-    return $current_ratio;
-}
-
 // ==================== MAIN LOOP ====================
 
 dialer_log("Predictive dialer engine started (PID: " . getmypid() . ")");
@@ -283,6 +206,13 @@ while ($running) {
             WHERE broadcast_status = 'running'
             AND broadcast_pacing_mode = 'predictive'";
     $broadcasts = $database->select($sql, array(), "all");
+
+    // Those of a domain where RouteSphere runs the campaigns are not ours
+    if (is_array($broadcasts)) {
+        $broadcasts = array_values(array_filter($broadcasts, function ($broadcast) use ($database) {
+            return !routesphere_runs_campaigns($database, $broadcast['domain_uuid']);
+        }));
+    }
 
     if (empty($broadcasts) || !is_array($broadcasts)) {
         $idle_count++;

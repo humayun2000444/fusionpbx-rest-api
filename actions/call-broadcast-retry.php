@@ -75,6 +75,8 @@ function do_action($body) {
         // The dialer paces a predictive campaign's calls itself; the scheduler starts it when it is not running
         if (!$predictive) {
             $count = broadcast_place_leads($database, $plan, 'retry_pending');
+        } else {
+            campaign_tell_routesphere($database, $call_broadcast_uuid, $db_domain_uuid);
         }
     }
 
