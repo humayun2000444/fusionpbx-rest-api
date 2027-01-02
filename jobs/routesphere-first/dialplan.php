@@ -220,7 +220,7 @@ function rsf_describe($rows) {
     return implode("\n", array_map(function ($row) use ($stand_first) {
         $does = array_diff(rsf_does($row['dialplan_xml']), array(RSF_BEFORE_ALL));
         $says = $row['domain_name'] === RSF_PUBLIC ? 'incoming numbers of the domains that allow it ask' : 'RouteSphere does: ' . ($does ? implode(', ', $does) : 'nothing');
-        $place = intval($row['dialplan_order']) === RSF_ORDER_BEFORE_ALL ? ' (before all others)' : (in_array($row['domain_name'], $stand_first, true) ? ' (legs that FreeSWITCH has called itself)' : '');
+        $place = intval($row['dialplan_order']) === RSF_ORDER_BEFORE_ALL ? ' (before all others, the word "first")' : (in_array($row['domain_name'], $stand_first, true) ? ' (legs that FreeSWITCH has called itself)' : '');
         return ($row['dialplan_enabled'] === 'true' ? 'ON ' : 'off') . "  " . $row['domain_name'] . "  " . $row['dialplan_uuid'] . "  order " . $row['dialplan_order'] . $place . "  " . $says
             . (rsf_is_ours($row) ? '' : '  (DIFFERS from what this version writes)');
     }, $rows));
