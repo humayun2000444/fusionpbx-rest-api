@@ -33,11 +33,14 @@ function do_action($body) {
     return array("error" => "internal_server_error", "message" => "failed to connect to FreeSWITCH");
   }
 
-  $cid_name = "";
+  // An extension sees effective_caller_id_number. An outside route puts outbound_caller_id_number in its place: when that is missing, the
+  // server's default goes out (0000000000), and a carrier that checks the caller's number refuses the call.
+  $caller = ",effective_caller_id_number=".$body->caller_id_number.",outbound_caller_id_number=".$body->caller_id_number;
   if($body->caller_id_name) {
-    $cid_name = ",effective_caller_id_name=".rawurlencode($body->caller_id_name);
+    $cid_name = rawurlencode($body->caller_id_name);
+    $caller .= ",effective_caller_id_name=".$cid_name.",outbound_caller_id_name=".$cid_name;
   }
-  $leg_prefix = "{ignore_early_media=true,originate_timeout=30,effective_caller_id_number=".$body->caller_id_number.$cid_name."}loopback/";
+  $leg_prefix = "{ignore_early_media=true,originate_timeout=30".$caller."}loopback/";
   $leg_suffix = "/".$domain_name;
 
   $command = "api originate ".$leg_prefix.$body->destination_b.$leg_suffix." '&bridge(".$leg_prefix.$body->destination_a.$leg_suffix.")'";
