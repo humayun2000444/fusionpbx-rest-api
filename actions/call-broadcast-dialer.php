@@ -137,7 +137,7 @@ function originate_call($lead, $broadcast, $domain_name, $database) {
     $vars = "^^:origination_uuid=$call_uuid";
     $vars .= ":ignore_early_media=true:ignore_display_updates=true:sip_cid_type=none";
     $vars .= ":origination_number=$phone";
-    $vars .= ":destination_number=$phone";
+    $vars .= ":caller_destination=$phone";    // not destination_number, see broadcast_call_command()
     $vars .= ":origination_caller_id_name='$caller_id_name'";
     $vars .= ":origination_caller_id_number=$caller_id_number";
     $vars .= ":caller_id_number=$phone";
@@ -160,14 +160,6 @@ function originate_call($lead, $broadcast, $domain_name, $database) {
         $vars .= ":broadcast_audio_file='$playback_file'";
     }
 
-    if ($avmd) {
-        if ($playback_file === '') {
-            // quoted: "<extension> XML <context>" holds spaces, which would split the originate arguments
-            $vars .= ":amd_destination='$destination'";
-        }
-        $vars .= ":execute_on_answer='wait_for_silence 200 25 3 4000'";
-    }
-
     // Store call_uuid on lead record for CDR matching
     $database->execute(
         "UPDATE v_call_broadcast_leads SET call_uuid = :call_uuid WHERE call_broadcast_lead_uuid = :lead_uuid",
@@ -177,9 +169,7 @@ function originate_call($lead, $broadcast, $domain_name, $database) {
     // Originate via loopback - EXACT same as working start.php
     // ${broadcast_audio_file} is expanded by FreeSWITCH when playback runs, which
     // keeps a filename containing spaces off the originate command line.
-    $dial_target = ($playback_file !== '')
-        ? '&playback(${broadcast_audio_file})'
-        : "$destination XML $domain_name";
+    $dial_target = broadcast_target($playback_file !== '', $destination, $domain_name, $avmd);
     $cmd = "bgapi originate {" . $vars . "}loopback/$phone/$domain_name " . $dial_target;
     $response = event_socket::command($cmd);
 
