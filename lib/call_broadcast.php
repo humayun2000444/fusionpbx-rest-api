@@ -174,6 +174,8 @@ function broadcast_call_plan($database, $broadcast, $domain_uuid, $domain_name) 
         if (!is_readable($playback_file)) {
             return array("error" => "Recording not found on this server: " . basename($destination));
         }
+    } else {
+        $destination = preg_replace('/ +/', ' ', (string) $destination);    // "800  XML  <domain>" is allowed too
     }
 
     $avmd = isset($broadcast['broadcast_avmd']) && $broadcast['broadcast_avmd'] == "true";
@@ -261,10 +263,15 @@ const BROADCAST_UNANSWERED = "CASE WHEN hangup_cause = 'USER_BUSY' THEN 'busy'
     WHEN hangup_cause IN ('NO_ANSWER', 'NO_USER_RESPONSE', 'ORIGINATOR_CANCEL', 'CALL_REJECTED', 'NORMAL_CLEARING', 'NORMAL_UNSPECIFIED') THEN 'no_answer'
     ELSE 'failed' END";
 
+/** The network or the carrier could not connect the call just then. Nothing is wrong with the number. */
+const BROADCAST_NOT_CONNECTED = array('DESTINATION_OUT_OF_ORDER', 'NORMAL_CIRCUIT_CONGESTION', 'NETWORK_OUT_OF_ORDER', 'SWITCH_CONGESTION', 'REQUESTED_CHAN_UNAVAIL');
+
 /** Whether a call nobody took, ended by $cause, is one the campaign calls again. $causes: its own list, comma separated. */
 function broadcast_retry_cause($cause, $causes) {
     $causes = array_map('trim', explode(',', !empty($causes) ? $causes : 'NO_ANSWER,USER_BUSY'));
     if (in_array($cause, array('NORMAL_CLEARING', 'NORMAL_UNSPECIFIED'), true)) $cause = 'NO_ANSWER'; // see BROADCAST_UNANSWERED
+    // No page offers these by name. Through FusionPBX's rows such a call ends with "normal clearing", because our routes go on after it
+    if (in_array($cause, BROADCAST_NOT_CONNECTED, true)) $cause = in_array('NO_ANSWER', $causes, true) ? 'NO_ANSWER' : 'NORMAL_TEMPORARY_FAILURE';
     return in_array($cause, $causes, true);
 }
 
@@ -534,6 +541,14 @@ function broadcast_unanswered($database, $cause) {
 }
 
 /**
+ * So many seconds after a call nobody took, the number is called again. The scheduler comes by once a minute. A shorter wait
+ * would also let the record of the attempt before count twice.
+ */
+function broadcast_retry_interval($broadcast) {
+    return isset($broadcast['broadcast_retry_interval']) ? max(60, intval($broadcast['broadcast_retry_interval'])) : 300;
+}
+
+/**
  * Write down how one call ended. $call is the lead as it was read, with how its call ended: hangup_cause, billsec, duration,
  * xml_cdr_uuid, unanswered (see BROADCAST_UNANSWERED) and overdue.
  * Returns whether the lead still waited for this: a call placed in the meantime keeps its own state.
@@ -543,8 +558,7 @@ function broadcast_settle($database, $broadcast, $call) {
     $may_retry = isset($broadcast['broadcast_retry_enabled']) && $broadcast['broadcast_retry_enabled'] === 'true'
         && intval($broadcast['broadcast_retry_max']) > 0 && in_array($status, array('running', 'paused'), true);
     $causes = isset($broadcast['broadcast_retry_causes']) ? $broadcast['broadcast_retry_causes'] : '';
-    // The scheduler comes by once a minute. A shorter wait would also let the record of the attempt before count twice.
-    $interval = isset($broadcast['broadcast_retry_interval']) ? max(60, intval($broadcast['broadcast_retry_interval'])) : 300;
+    $interval = broadcast_retry_interval($broadcast);
 
     $cause = $call['hangup_cause'];
     if (intval($call['billsec']) > 0) {
@@ -670,15 +684,26 @@ function broadcast_place_retries($database, $broadcast, $domain_name) {
  *
  * With RouteSphere ($routesphere: see campaign_is_routespheres) the numbers wait here until their
  * turn comes, and a long list takes hours. So nothing that waits is over before two hours have gone
- * by in which nobody was called and no number was given back. A predictive campaign waits for its
- * agents, however long.
+ * by in which nobody was called and no call has ended: the customer has no balance, for one. When
+ * they pay at midnight, nobody expects the rest of the calls any more, and the run of the next day
+ * has to begin. A predictive campaign waits for its agents, however long.
  */
 function broadcast_close_finished($database, $broadcast, $routesphere = false) {
     $uuid = $broadcast['call_broadcast_uuid'];
-    $since = "LOCALTIMESTAMP - make_interval(secs => " . BROADCAST_OVERDUE . ")";
-    $over = !$routesphere ? "" : (broadcast_is_predictive($broadcast) ? "AND false"
-        : "AND NOT EXISTS (SELECT 1 FROM v_call_broadcast_leads m WHERE m.call_broadcast_uuid = b.call_broadcast_uuid
-           AND (m.last_attempt_at > $since OR (m.lead_status IN ('pending', 'retry_pending') AND m.update_date > $since)))");
+    $before = function ($seconds) { return "LOCALTIMESTAMP - make_interval(secs => $seconds)"; };
+    $since = $before(BROADCAST_OVERDUE);
+    $retry_over = "l.next_retry_at < $since";
+    $first_over = "b.broadcast_last_run < $since";
+    if ($routesphere) {
+        $quiet = function ($seconds) use ($before) {
+            return "NOT EXISTS (SELECT 1 FROM v_call_broadcast_leads m WHERE m.call_broadcast_uuid = b.call_broadcast_uuid AND m.last_attempt_at IS NOT NULL
+                    AND (m.last_attempt_at > {$before($seconds)} OR (m.update_date > {$before($seconds)} AND m.hangup_cause IS DISTINCT FROM 'NO_CALL_RECORD')))";
+        };
+        // A retry that is given back is due from then on, so its own time does not say how long it waits. But each one was due
+        // one interval after a call had ended.
+        $retry_over = broadcast_is_predictive($broadcast) ? "false" : "l.next_retry_at <= LOCALTIMESTAMP AND " . $quiet(BROADCAST_OVERDUE + broadcast_retry_interval($broadcast));
+        $first_over = broadcast_is_predictive($broadcast) ? "false" : "$first_over AND " . $quiet(BROADCAST_OVERDUE);
+    }
 
     // No call took place, or its record was lost (FreeSWITCH restarted, for one)
     $database->execute(
@@ -697,8 +722,7 @@ function broadcast_close_finished($database, $broadcast, $routesphere = false) {
          FROM v_call_broadcasts b
          WHERE l.call_broadcast_uuid = :uuid AND b.call_broadcast_uuid = l.call_broadcast_uuid
            AND COALESCE(b.update_date, '-infinity') < NOW() - make_interval(secs => " . BROADCAST_OVERDUE . ")
-           AND ((l.lead_status = 'retry_pending' AND l.next_retry_at < $since)
-                OR (l.lead_status = 'pending' AND b.broadcast_last_run < $since)) $over",
+           AND ((l.lead_status = 'retry_pending' AND $retry_over) OR (l.lead_status = 'pending' AND $first_over))",
         array("uuid" => $uuid)
     );
 
@@ -719,11 +743,12 @@ function broadcast_close_finished($database, $broadcast, $routesphere = false) {
 
 /**
  * The same for the dialer, which has looked at the leads already. Start marks a campaign running before it fills the list, so an
- * empty list is no end yet: somebody has to have been called since then, or two minutes have to be over.
+ * empty list is no end yet: somebody has to have been called since then, or two minutes have to be over. update_date stays as it is,
+ * as above.
  */
 function broadcast_close_predictive($database, $call_broadcast_uuid) {
     $done = $database->select(
-        "UPDATE v_call_broadcasts b SET broadcast_status = 'completed', update_date = NOW()
+        "UPDATE v_call_broadcasts b SET broadcast_status = 'completed'
          WHERE b.call_broadcast_uuid = :uuid AND b.broadcast_status = 'running'
            AND (b.broadcast_last_run < LOCALTIMESTAMP - INTERVAL '2 minutes' OR EXISTS (SELECT 1 FROM v_call_broadcast_leads l
                 WHERE l.call_broadcast_uuid = b.call_broadcast_uuid AND l.last_attempt_at >= b.broadcast_last_run))

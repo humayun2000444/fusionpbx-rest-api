@@ -155,6 +155,8 @@ $u = campaign(array($a)); act_start(body($u)); $first = event_socket::$waiting[0
 is("$zone: a call without toll_allow of its own carries the default", strpos($first['vars'], ":toll_allow='domestic'") !== false, true);
 is("$zone: it waits under the campaign's id", $first['group'], $u);
 is("$zone: where the answered call goes", $first['target'], '7801 XML shop.example.com');
+$u = campaign(array($a), array("broadcast_destination_data" => "7801  XML  shop.example.com")); act_start(body($u));
+is("$zone: a destination with more blanks is the same one", event_socket::$waiting[0]['target'], '7801 XML shop.example.com');
 $u = campaign(array($a), array("broadcast_destination_type" => "playback", "broadcast_destination_data" => "eid offer.wav", "broadcast_toll_allow" => "local")); act_start(body($u)); $first = event_socket::$waiting[0];
 is("$zone: a recording as destination", $first['target'], '&playback(${broadcast_audio_file})');
 $silent = array("broadcast_avmd" => "true"); $first_silence = "'m:^:wait_for_silence:200 25 3 4000^";
@@ -233,6 +235,10 @@ $none = array($a => 'no_answer/1/NORMAL_UNSPECIFIED', $b => 'no_answer/1/NORMAL_
 is("$zone: without retry it is no answer, not a failure", $rang(array("broadcast_retry_enabled" => "false")), $none);
 is("$zone: and it is not called again when the campaign retries the engaged only", $rang(array("broadcast_retry_causes" => "USER_BUSY")), $none);
 is("$zone: a campaign without a list of its own retries it", $rang(array("broadcast_retry_causes" => ""))[$a], 'retry_pending/1/NORMAL_UNSPECIFIED');
+$again = function ($causes, $of) { return array_values(array_filter($of, function ($cause) use ($causes) { return broadcast_retry_cause($cause, $causes); })); };
+$busy_lines = array('DESTINATION_OUT_OF_ORDER', 'NORMAL_CIRCUIT_CONGESTION', 'NETWORK_OUT_OF_ORDER', 'SWITCH_CONGESTION', 'REQUESTED_CHAN_UNAVAIL'); $dead = array('UNALLOCATED_NUMBER', 'NO_ROUTE_DESTINATION', 'INVALID_NUMBER_FORMAT');
+is("$zone: the carrier could not connect it just then: called again by who calls again when nobody answers, or after a temporary failure; a dead number never", array($again('NO_ANSWER', array_merge($busy_lines, $dead)),
+    $again('USER_BUSY, NORMAL_TEMPORARY_FAILURE', array_merge($busy_lines, $dead)), $again('USER_BUSY', array_merge($busy_lines, $dead)), $again('CALL_REJECTED', array('CALL_REJECTED', 'NO_USER_RESPONSE'))), array($busy_lines, $busy_lines, array(), array('CALL_REJECTED')));
 
 $u = campaign(array($a), array("broadcast_destination_type" => "playback", "broadcast_destination_data" => "eid offer.wav")); act_start(body($u)); pass(40); event_socket::$waiting = array(); record($a, 37, 0, 'NO_ANSWER'); minute(); pass(301); minute();
 is("$zone: a retry plays the recording too", array_column(event_socket::$waiting, 'target'), array('&playback(${broadcast_audio_file})'));
@@ -465,9 +471,13 @@ is("$zone: and nobody when that was more than two hours ago", array(event_socket
 $u = campaign(array($a, $b, $c, $e, $f)); act_start(body($u)); $calls = $give($u, 1); $place($calls[0]); pass(9000); $ask(array("results" => array($ended($calls[0], 'NO_ANSWER')))); minute();
 is("$zone: after hours the rest of the list still waits", array(leads()[$b], status()), array('pending/0', 'running'));
 $calls = $give($u, 2); array_map($place, $calls); event_socket::$lives = false; minute(); is("$zone: also in the minute in which RouteSphere starts again", array(leads()[$e], event_socket::$waiting, status()), array('pending/0', array(), 'running')); event_socket::$lives = true;
-pass(7100); $ask(array("giveBack" => array($calls[1]))); pass(200); is("$zone: a line that was full for two hours ends nothing", array(count($ask()), leads()[$c]), array(1, 'pending/0'));
-pass(7100); $r = $ask(array("canPlace" => array($u => 2))); is("$zone: nobody was called for two hours: nobody expects a call any more", array($r, leads(), status()),
-    array(array(), array($a => 'no_answer/1/NO_ANSWER', $b => 'failed/1/NO_CALL_RECORD', $c => 'failed/0/NO_CALL_RECORD', $e => 'failed/0/NO_CALL_RECORD', $f => 'failed/0/NO_CALL_RECORD'), 'completed'));
+pass(7000); $ask(array("giveBack" => array($calls[1]))); minute(); is("$zone: a line that is full for nearly two hours ends nothing", array(count($ask()), leads()[$c], status()), array(1, 'pending/0', 'running'));
+pass(100); $one = $give($u, 1); $ask(array("giveBack" => $one)); pass(700); $r = $ask(array("canPlace" => array($u => 2))); is("$zone: nobody was called for two hours, the customer has no balance: whoever pays now does not expect these calls any more", array(count($one), $r, leads(), status()),
+    array(1, array(), array($a => 'no_answer/1/NO_ANSWER', $b => 'failed/1/NO_CALL_RECORD', $c => 'failed/0/NO_CALL_RECORD', $e => 'failed/0/NO_CALL_RECORD', $f => 'failed/0/NO_CALL_RECORD'), 'completed'));
+
+$u = campaign(array($a, $b), array("broadcast_retry_interval" => 10800)); act_start(body($u)); $calls = $give($u, 2); array_map($place, $calls); $ask(array("results" => array($ended($calls[0], 'NO_ANSWER'), $ended($calls[1], 'NORMAL_CLEARING', 5))));
+pass(10700); minute(); $was = array(leads()[$a], status()); pass(200); minute(); $calls = $give($u, 2);
+is("$zone: a retry after three hours is not over before its time", array($was, count($calls), leads()[$a]), array(array('retry_pending/1/NO_ANSWER', 'running'), 1, 'calling/2/NO_ANSWER'));
 
 // ---- predictive: the free agents, and the ratio that moves with those who found none
 event_socket::$agents = "name|instance_id|uuid|type|contact|status|state|max_no_answer\nann|single_box||callback|user/1|Available|Waiting|3\nbob|single_box||callback|user/2|Available|In a queue call|3\n+OK\n";
