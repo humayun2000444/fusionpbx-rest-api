@@ -103,15 +103,15 @@ function body($u) { global $D; return (object) array("callBroadcastUuid" => $u, 
 function pass($seconds) {
     foreach (array('last_attempt_at', 'next_retry_at', 'update_date') as $c) q("UPDATE v_call_broadcast_leads SET $c = $c - make_interval(secs => $seconds)");
     foreach (array('broadcast_last_run', 'update_date') as $c) q("UPDATE v_call_broadcasts SET $c = $c - make_interval(secs => $seconds)");
-    q("UPDATE v_xml_cdr SET start_stamp = start_stamp - make_interval(secs => $seconds)");
+    q("UPDATE v_xml_cdr SET start_stamp = start_stamp - make_interval(secs => $seconds), end_stamp = end_stamp - make_interval(secs => $seconds)");
     foreach (event_socket::$waiting as $k => $w) event_socket::$waiting[$k]['delay'] -= $seconds;
     event_socket::$waiting = array_values(array_filter(event_socket::$waiting, function ($w) { return $w['delay'] > 0; }));
 }
 /** A call record: $ago seconds old, to this number (or from it, when inbound or the leg to the queue). */
 function record($phone, $ago, $talk, $cause = 'NORMAL_CLEARING', $direction = 'outbound') {
     global $D; $out = $direction === 'outbound';
-    q("INSERT INTO v_xml_cdr (xml_cdr_uuid, domain_uuid, direction, caller_id_number, destination_number, start_stamp, billsec, duration, hangup_cause)
-       VALUES (:u, :d, :dir, :c, :n, NOW() - make_interval(secs => $ago), :b, :t, :h)",
+    q("INSERT INTO v_xml_cdr (xml_cdr_uuid, domain_uuid, direction, caller_id_number, destination_number, start_stamp, end_stamp, billsec, duration, hangup_cause)
+       VALUES (:u, :d, :dir, :c, :n, NOW() - make_interval(secs => $ago), NOW() - make_interval(secs => $ago - $talk - 5), :b, :t, :h)",
       array("u" => uuid(), "d" => $D, "dir" => $direction, "c" => $out ? '09600000001' : $phone, "n" => $out ? $phone : '7801', "b" => $talk, "t" => $talk + 5, "h" => $cause));
 }
 function leads() {
@@ -321,6 +321,11 @@ is("$zone: nobody left", act_retry(body($u))['retried'], 0);
 is("$zone: which does not wake the campaign", status(), 'completed');
 q("UPDATE v_call_broadcasts SET broadcast_status = 'paused'"); is("$zone: not while paused", act_retry(body($u))['success'], false);
 
+$u = campaign(array($a), array("broadcast_retry_enabled" => "false")); act_start(body($u)); pass(9);
+record($a, 6, 0, 'USER_BUSY'); record($a, 6, 0, 'USER_BUSY', 'local'); q("UPDATE v_xml_cdr SET start_stamp = date_trunc('second', start_stamp), end_stamp = date_trunc('second', start_stamp)");
+minute(); act_retry(body($u)); pass(4); minute(); $while_it_rings = leads()[$a];
+record($a, 1, 3); minute(); is("$zone: seconds after the first call: its two records are not those of the second one", array($while_it_rings, leads()[$a]), array('calling/2/USER_BUSY', 'answered/2/3s/NORMAL_CLEARING'));
+
 // ---- the clock
 $at = function ($minutes) { return q("SELECT CAST(NOW() AT TIME ZONE 'Asia/Dhaka' - make_interval(mins => $minutes) AS time(0)) AS t, CAST(NOW() AT TIME ZONE 'Asia/Dhaka' AS date) AS d, to_char(NOW() AT TIME ZONE 'Asia/Dhaka', 'dy') AS day", array(), 'row'); };
 $run = function ($set, $before = null) use ($a, $db, $log, $at) {
@@ -348,14 +353,29 @@ $r = $run(array("broadcast_destination_type" => "playback", "broadcast_destinati
 q("UPDATE v_call_broadcasts SET broadcast_destination_data = 'eid offer.wav'"); is("$zone: and tried again a minute later", array(broadcast_start_due($db, 'act_start', $log), status()), array(1, 'running'));
 
 // ---- the predictive dialer asks and dials through FusionPBX's own connection, with the server's login
-$u = campaign(array($a), array("broadcast_pacing_mode" => "predictive", "broadcast_destination_data" => "3000"));
+$u = campaign(array($a), array("broadcast_pacing_mode" => "predictive", "broadcast_destination_data" => "3000", "broadcast_status" => "running"));
+q("INSERT INTO v_call_broadcast_leads (call_broadcast_uuid, domain_uuid, phone_number, lead_status) VALUES (:u, :d, :p, 'pending')", array("u" => $u, "d" => $D, "p" => $a));
+$its_list = q("SELECT call_broadcast_lead_uuid, phone_number, lead_status FROM v_call_broadcast_leads", array(), 'row');
 event_socket::$agents = "name|instance_id|uuid|type|contact|status|state|max_no_answer\nann|single_box||callback|user/1|Available|Waiting|3\nbob|single_box||callback|user/2|Available|In a queue call|3\n"
     . "eve|single_box||callback|user/3|Logged Out|Waiting|3\njoe|single_box||callback|user/4|Available|Waiting|3\n+OK\n";
 is("$zone: dialer: the free agents", get_available_agents('3000', 'shop.example.com'), array('available' => 2, 'on_call' => 1, 'total' => 5));
-originate_call(array("call_broadcast_lead_uuid" => uuid(), "phone_number" => $a), q("SELECT * FROM v_call_broadcasts", array(), 'row'), 'shop.example.com', $db);
+originate_call($its_list, q("SELECT * FROM v_call_broadcasts", array(), 'row'), 'shop.example.com', $db);
 is("$zone: dialer: the call", preg_match('/^bgapi originate \{\^\^:origination_uuid=[0-9a-f-]{36}:.*:call_broadcast_uuid=' . $u . '.*\}loopback\/' . $a . '\/shop\.example\.com 3000 XML shop\.example\.com$/', end(event_socket::$sent)), 1);
 $w = $variables(preg_replace('/^bgapi originate \{\^\^:|\}loopback.*$/', '', end(event_socket::$sent)));
 is("$zone: dialer: no variable hides the extension that is called", array(isset($w['destination_number']), $w['caller_destination'] ?? null), array(false, $a));
+
+$sent = count(event_socket::$sent); $broadcast = q("SELECT * FROM v_call_broadcasts", array(), 'row'); $again = function () use ($its_list, $broadcast, $db, $sent) { return array(originate_call($its_list, $broadcast, 'shop.example.com', $db), count(event_socket::$sent) - $sent); };
+is("$zone: dialer: the number is taken, and who still has it on an older list does not call it", array(leads()[$a], $again()), array('calling/1', array(false, 0)));
+q("UPDATE v_call_broadcast_leads SET lead_status = 'pending'"); q("UPDATE v_call_broadcasts SET broadcast_status = 'stopped'");
+is("$zone: dialer: stopped in the middle of its round: nobody more is called", array($again(), leads()[$a]), array(array(false, 0), 'pending/1'));
+
+$u = campaign(array($a), array("broadcast_pacing_mode" => "predictive", "broadcast_status" => "running")); q("UPDATE v_call_broadcasts SET broadcast_last_run = NOW()"); $close = function () use ($db, $u) { return array(broadcast_close_predictive($db, $u), status()); };
+$first = $close(); pass(130);
+is("$zone: dialer: an empty list is the end only when the start has had two minutes", array($first, $close()), array(array(false, 'running'), array(true, 'completed')));
+q("UPDATE v_call_broadcasts SET broadcast_status = 'running', broadcast_last_run = NOW()"); q("INSERT INTO v_call_broadcast_leads (call_broadcast_uuid, domain_uuid, phone_number, lead_status, last_attempt_at) VALUES (:u, :d, :p, 'answered', NOW() - INTERVAL '1 hour')", array("u" => $u, "d" => $D, "p" => $a));
+$first = $close(); q("UPDATE v_call_broadcast_leads SET last_attempt_at = NOW()");
+is("$zone: dialer: or when somebody was called since then, not in the run before", array($first, $close()), array(array(false, 'running'), array(true, 'completed')));
+q("UPDATE v_call_broadcasts SET broadcast_status = 'stopped'"); is("$zone: dialer: a stopped one stays stopped", $close(), array(false, 'stopped'));
 
 // ---- the predictive dialer's own look at the records
 $pred = array("broadcast_pacing_mode" => "predictive", "broadcast_status" => "running", "broadcast_destination_type" => "queue", "broadcast_destination_data" => "3000");

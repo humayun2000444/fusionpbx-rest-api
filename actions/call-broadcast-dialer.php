@@ -120,7 +120,7 @@ function get_active_calls($database, $call_broadcast_uuid) {
  * Get pending leads for a broadcast (limited)
  */
 function get_pending_leads($database, $call_broadcast_uuid, $limit) {
-    $sql = "SELECT call_broadcast_lead_uuid, phone_number FROM v_call_broadcast_leads
+    $sql = "SELECT call_broadcast_lead_uuid, phone_number, lead_status FROM v_call_broadcast_leads
             WHERE call_broadcast_uuid = :uuid AND lead_status IN ('pending', 'retry_pending')
             AND (next_retry_at IS NULL OR next_retry_at <= NOW())
             ORDER BY lead_status ASC, insert_date ASC
@@ -148,7 +148,7 @@ function get_abandon_rate($database, $call_broadcast_uuid) {
 }
 
 /**
- * Originate a call for a lead
+ * Originate a call for a lead. Returns false when it was not called.
  */
 function originate_call($lead, $broadcast, $domain_name, $database) {
     $phone = $lead['phone_number'];
@@ -164,6 +164,10 @@ function originate_call($lead, $broadcast, $domain_name, $database) {
         );
         return false;
     }
+
+    // Taken before the call, in one step: nobody else calls it then, and nobody is called for a campaign that was
+    // stopped a moment ago, or when this cannot be written down.
+    if (broadcast_take_lead($database, $lead, $lead['lead_status'], 0) === null) return false;
 
     $call_broadcast_uuid = $broadcast['call_broadcast_uuid'];
     $domain_uuid = $broadcast['domain_uuid'];
@@ -260,11 +264,20 @@ function adjust_dial_ratio($current_ratio, $abandon_rate, $max_abandon_rate, $ba
 dialer_log("Predictive dialer engine started (PID: " . getmypid() . ")");
 
 $loop_interval = 5; // seconds between cycles
+$own_files = array_filter(get_included_files(), function ($file) { return strpos($file, dirname(__DIR__) . '/') === 0; });
+$version = array_map('filemtime', $own_files);
 $idle_count = 0;
 $no_switch = 0;
 
 while ($running) {
     if (function_exists('pcntl_signal_dispatch')) pcntl_signal_dispatch();
+
+    // This process can run for hours. With another version installed it would go on with the old one
+    clearstatcache();
+    if (array_map('filemtime', $own_files) !== $version) {
+        dialer_log("Another version is installed. Exiting, the scheduler starts it.");
+        break;
+    }
 
     $database = new database;
 
@@ -388,12 +401,8 @@ while ($running) {
                 "SELECT COUNT(*) AS cnt FROM v_call_broadcast_leads WHERE call_broadcast_uuid = :uuid AND lead_status = 'retry_pending'",
                 array("uuid" => $uuid), "row"
             );
-            if ($active_calls == 0 && $retries && intval($retries['cnt']) === 0) {
-                dialer_log("[$name] No pending leads and no active calls. Marking as completed.");
-                $database->execute(
-                    "UPDATE v_call_broadcasts SET broadcast_status = 'completed', update_date = NOW() WHERE call_broadcast_uuid = :uuid",
-                    array("uuid" => $uuid)
-                );
+            if ($active_calls == 0 && $retries && intval($retries['cnt']) === 0 && broadcast_close_predictive($database, $uuid)) {
+                dialer_log("[$name] No pending leads and no active calls. Marked as completed.");
             }
             continue;
         }
@@ -401,19 +410,7 @@ while ($running) {
         // 6. Originate calls
         $dialed = 0;
         foreach ($leads as $lead) {
-            if (originate_call($lead, $broadcast, $domain_name, $database) === false) {
-                continue; // not a plain number: already marked failed
-            }
-
-            // Mark lead as calling
-            $database->execute(
-                "UPDATE v_call_broadcast_leads SET lead_status = 'calling', attempts = attempts + 1,
-                 last_attempt_at = NOW(), update_date = NOW()
-                 WHERE call_broadcast_lead_uuid = :uuid",
-                array("uuid" => $lead['call_broadcast_lead_uuid'])
-            );
-
-            $dialed++;
+            if (originate_call($lead, $broadcast, $domain_name, $database) !== false) $dialed++;
         }
 
         // 7. Update broadcast stats

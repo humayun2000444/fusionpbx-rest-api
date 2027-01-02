@@ -309,6 +309,24 @@ function broadcast_skip_blocked($database, $call_broadcast_uuid, $domain_uuid) {
 }
 
 /**
+ * Mark a waiting lead as being called, $delay seconds from now, in one step that also checks that the campaign still runs.
+ * Returns which attempt it is, or null: somebody else has it, or the campaign does not run.
+ */
+function broadcast_take_lead($database, $lead, $state, $delay) {
+    $mine = $database->select(
+        "UPDATE v_call_broadcast_leads l
+         SET lead_status = 'calling', attempts = COALESCE(l.attempts, 0) + 1, next_retry_at = NULL, update_date = NOW(),
+             last_attempt_at = NOW() + make_interval(secs => " . floatval($delay) . ")
+         FROM v_call_broadcasts b
+         WHERE l.call_broadcast_lead_uuid = :lead AND l.lead_status = :state
+           AND b.call_broadcast_uuid = l.call_broadcast_uuid AND b.broadcast_status = 'running'
+         RETURNING l.attempts",
+        array("lead" => $lead['call_broadcast_lead_uuid'], "state" => $state), "row"
+    );
+    return empty($mine) ? null : intval($mine['attempts']);
+}
+
+/**
  * Hand leads to the switch, the first call $delay seconds from now, 'concurrent' calls
  * together and the next group 'spacing' seconds later. $state is the lead_status to
  * take, $due an extra condition. Returns how many calls were placed.
@@ -340,17 +358,7 @@ function broadcast_place_leads($database, $plan, $state, $due = '', $delay = 3) 
             );
             continue;
         }
-        $mine = $database->select(
-            "UPDATE v_call_broadcast_leads l
-             SET lead_status = 'calling', attempts = COALESCE(l.attempts, 0) + 1, next_retry_at = NULL, update_date = NOW(),
-                 last_attempt_at = NOW() + make_interval(secs => " . floatval($delay) . ")
-             FROM v_call_broadcasts b
-             WHERE l.call_broadcast_lead_uuid = :lead AND l.lead_status = :state
-               AND b.call_broadcast_uuid = l.call_broadcast_uuid AND b.broadcast_status = 'running'
-             RETURNING l.call_broadcast_lead_uuid",
-            array("lead" => $lead['call_broadcast_lead_uuid'], "state" => $state), "row"
-        );
-        if (empty($mine)) {
+        if (broadcast_take_lead($database, $lead, $state, $delay) === null) {
             $row = $database->select("SELECT broadcast_status FROM v_call_broadcasts WHERE call_broadcast_uuid = :uuid",
                 array("uuid" => $uuid), "row");
             if (empty($row) || $row['broadcast_status'] !== 'running') break;
@@ -505,14 +513,15 @@ function broadcast_sync_leads($database, $broadcast) {
     // The scheduler comes by once a minute. A shorter wait would also let the record of the attempt before count twice.
     $interval = isset($broadcast['broadcast_retry_interval']) ? max(60, intval($broadcast['broadcast_retry_interval'])) : 300;
 
-    // A call to the same number weeks later is not this one
+    // A call to the same number weeks later is not this one, and neither is the attempt before: somebody can click on Retry a
+    // few seconds after it. The lead still names the record of that attempt, and this one began after its end.
     $late = "make_interval(secs => " . BROADCAST_OVERDUE . ")";
 
     $ended = $database->select(
         "WITH placed AS (
-             SELECT call_broadcast_lead_uuid, phone_number, attempts, max_attempts, last_attempt_at
-             FROM v_call_broadcast_leads
-             WHERE call_broadcast_uuid = :uuid AND lead_status = 'calling' AND last_attempt_at <= NOW()
+             SELECT l.call_broadcast_lead_uuid, l.phone_number, l.attempts, l.max_attempts, l.last_attempt_at, b.end_stamp AS end_before
+             FROM v_call_broadcast_leads l LEFT JOIN v_xml_cdr b ON b.xml_cdr_uuid = l.xml_cdr_uuid
+             WHERE l.call_broadcast_uuid = :uuid AND l.lead_status = 'calling' AND l.last_attempt_at <= NOW()
          ), ended AS (
              SELECT xml_cdr_uuid, direction, caller_id_number, destination_number, hangup_cause, billsec, duration, start_stamp
              FROM v_xml_cdr
@@ -523,10 +532,12 @@ function broadcast_sync_leads($database, $broadcast) {
              SELECT p.*, r.xml_cdr_uuid, r.hangup_cause, r.billsec, r.duration, r.start_stamp
              FROM placed p JOIN ended r ON r.destination_number = p.phone_number
              WHERE r.start_stamp >= p.last_attempt_at - INTERVAL '10 seconds' AND r.start_stamp < p.last_attempt_at + $late
+               AND (r.start_stamp > p.end_before) IS NOT FALSE
              UNION ALL
              SELECT p.*, r.xml_cdr_uuid, r.hangup_cause, r.billsec, r.duration, r.start_stamp
              FROM placed p JOIN ended r ON r.caller_id_number = p.phone_number
              WHERE r.start_stamp >= p.last_attempt_at - INTERVAL '10 seconds' AND r.start_stamp < p.last_attempt_at + $late
+               AND (r.start_stamp > p.end_before) IS NOT FALSE
                AND r.direction IS DISTINCT FROM 'inbound'
          )
          SELECT DISTINCT ON (call_broadcast_lead_uuid)
@@ -645,6 +656,23 @@ function broadcast_close_finished($database, $broadcast) {
                            AND l.lead_status IN ('pending', 'calling', 'retry_pending'))
          RETURNING b.call_broadcast_uuid",
         array("uuid" => $uuid), "row"
+    );
+    return !empty($done);
+}
+
+/**
+ * The same for the dialer, which has looked at the leads already. Start marks a campaign running before it fills the list, so an
+ * empty list is no end yet: somebody has to have been called since then, or two minutes have to be over. update_date stays as it is,
+ * as above.
+ */
+function broadcast_close_predictive($database, $call_broadcast_uuid) {
+    $done = $database->select(
+        "UPDATE v_call_broadcasts b SET broadcast_status = 'completed'
+         WHERE b.call_broadcast_uuid = :uuid AND b.broadcast_status = 'running'
+           AND (b.broadcast_last_run < LOCALTIMESTAMP - INTERVAL '2 minutes' OR EXISTS (SELECT 1 FROM v_call_broadcast_leads l
+                WHERE l.call_broadcast_uuid = b.call_broadcast_uuid AND l.last_attempt_at >= b.broadcast_last_run))
+         RETURNING b.call_broadcast_uuid",
+        array("uuid" => $call_broadcast_uuid), "row"
     );
     return !empty($done);
 }
