@@ -43,34 +43,18 @@ function do_action($body) {
     }
 
     try {
-        // Get event socket settings
-        $event_socket_ip = isset($_SESSION['event_socket_ip_address']) ? $_SESSION['event_socket_ip_address'] : '127.0.0.1';
-        $event_socket_port = isset($_SESSION['event_socket_port']) ? $_SESSION['event_socket_port'] : '8021';
-        $event_socket_password = isset($_SESSION['event_socket_password']) ? $_SESSION['event_socket_password'] : 'ClueCon';
-
         $result = null;
 
-        if (function_exists('event_socket_create')) {
-            $fp = @event_socket_create($event_socket_ip, $event_socket_port, $event_socket_password);
-
-            if ($fp && is_resource($fp)) {
-                // First check if the call exists
-                $check_cmd = "uuid_exists " . $call_uuid;
-                $exists_result = event_socket_request($fp, 'api ' . $check_cmd);
-
-                if (trim($exists_result) !== 'true') {
-                    fclose($fp);
-                    return [
-                        'error' => 'Call not found or no longer active',
-                        'uuid' => $call_uuid
-                    ];
-                }
-
-                // Execute hangup command
-                $cmd = "uuid_kill " . $call_uuid . " " . $hangup_cause;
-                $result = event_socket_request($fp, 'api ' . $cmd);
-                fclose($fp);
+        // FusionPBX's class and not event_socket_create(), for the reason that active-call-list.php names
+        if (class_exists('event_socket') && event_socket::create()->is_connected()) {
+            if (trim(event_socket::api("uuid_exists " . $call_uuid)) !== 'true') {
+                return [
+                    'error' => 'Call not found or no longer active',
+                    'uuid' => $call_uuid
+                ];
             }
+
+            $result = event_socket::api("uuid_kill " . $call_uuid . " " . $hangup_cause);
         }
 
         // Fallback to fs_cli

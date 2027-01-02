@@ -51,43 +51,26 @@ function do_action($body) {
     }
 
     try {
-        // Get event socket settings
-        $event_socket_ip = isset($_SESSION['event_socket_ip_address']) ? $_SESSION['event_socket_ip_address'] : '127.0.0.1';
-        $event_socket_port = isset($_SESSION['event_socket_port']) ? $_SESSION['event_socket_port'] : '8021';
-        $event_socket_password = isset($_SESSION['event_socket_password']) ? $_SESSION['event_socket_password'] : 'ClueCon';
-
         $result = null;
 
-        if (function_exists('event_socket_create')) {
-            $fp = @event_socket_create($event_socket_ip, $event_socket_port, $event_socket_password);
-
-            if ($fp && is_resource($fp)) {
-                // First check if the call exists
-                $check_cmd = "uuid_exists " . $call_uuid;
-                $exists_result = event_socket_request($fp, 'api ' . $check_cmd);
-
-                if (trim($exists_result) !== 'true') {
-                    fclose($fp);
-                    return [
-                        'error' => 'Call not found or no longer active',
-                        'uuid' => $call_uuid
-                    ];
-                }
-
-                // Get call context if not provided
-                if (empty($context)) {
-                    $ctx_cmd = "uuid_getvar " . $call_uuid . " context";
-                    $context = trim(event_socket_request($fp, 'api ' . $ctx_cmd));
-                    if (empty($context) || strpos($context, '-ERR') !== false || !rest_is_context($context)) {
-                        $context = 'default';
-                    }
-                }
-
-                // Execute transfer command
-                $cmd = "uuid_transfer " . $call_uuid . " " . $destination . " " . $dialplan . " " . $context;
-                $result = event_socket_request($fp, 'api ' . $cmd);
-                fclose($fp);
+        // FusionPBX's class and not event_socket_create(), for the reason that active-call-list.php names
+        if (class_exists('event_socket') && event_socket::create()->is_connected()) {
+            if (trim(event_socket::api("uuid_exists " . $call_uuid)) !== 'true') {
+                return [
+                    'error' => 'Call not found or no longer active',
+                    'uuid' => $call_uuid
+                ];
             }
+
+            // Nobody said where the destination is: in the domain of the call. There is no context "default" in FusionPBX
+            if (empty($context)) {
+                $context = trim(event_socket::api("uuid_getvar " . $call_uuid . " context"));
+                if ($context === '_undef_' || !rest_is_context($context)) {
+                    $context = 'default';
+                }
+            }
+
+            $result = event_socket::api("uuid_transfer " . $call_uuid . " " . $destination . " " . $dialplan . " " . $context);
         }
 
         // Fallback to fs_cli
